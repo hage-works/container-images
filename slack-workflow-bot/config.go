@@ -20,6 +20,8 @@ type Config struct {
 	// MessagePrefix は、メッセージの合図の先頭に付ける印（例 "!"。「!restart web」）。bot へのメンション（"<@U…>"）も書ける。
 	// 空なら、印なしで表のコマンドから始まるメッセージを合図にする
 	MessagePrefix string `yaml:"messagePrefix"`
+	// MessageTrailers は、投稿する側（Slack のコネクターなど）がメッセージの後ろに足す送信元の文。末尾にちょうど同じ文があれば除いて読む
+	MessageTrailers []string `yaml:"messageTrailers"`
 	// SlashDisabled なら、スラッシュコマンドでは動かさず、メッセージでの打ち方を返す（messagePrefix と allowedChannels が要る）
 	SlashDisabled bool `yaml:"slashDisabled"`
 	// Namespace は Workflow を作る名前空間
@@ -86,6 +88,11 @@ func ParseConfig(b []byte) (*Config, error) {
 	}
 	if strings.HasPrefix(c.MessagePrefix, "/") || strings.ContainsAny(c.MessagePrefix, " \t\r\n") {
 		return nil, fmt.Errorf("messagePrefix は空白を含まず、/ で始めない: %q", c.MessagePrefix)
+	}
+	for _, t := range c.MessageTrailers {
+		if strings.TrimSpace(t) == "" {
+			return nil, fmt.Errorf("messageTrailers に空の文がある")
+		}
 	}
 	c.waitTimeout = 10 * time.Minute
 	if c.WaitTimeout != "" {
