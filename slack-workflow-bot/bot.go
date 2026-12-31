@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 )
 
@@ -21,8 +22,20 @@ type Bot struct {
 
 // Handle は 1 つの合図を処理する。この bot あてでない・許していないメッセージには、何もしない（返事もしない）。
 func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
-	inv, ok := parse(req.Text)
-	if !b.Config.Knows(inv.command) {
+	text := req.Text
+	if req.Source == SourceMessage {
+		var isCommand bool
+		if text, isCommand = b.Config.messageCommand(text); !isCommand {
+			if cmd, old := b.Config.oldStyle(req.Text); old && b.Config.Authorized(req) {
+				b.replyOldStyle(ctx, r, cmd)
+			}
+			return
+		}
+	}
+	inv, ok := parse(text)
+	// bot へのメンションで始まるメッセージは、bot あてと分かっているので、知らない合図にも使い方を返す
+	mentioned := req.Source == SourceMessage && b.Config.prefixIsMention()
+	if !b.Config.Knows(inv.command) && !mentioned {
 		return
 	}
 	if !b.Config.Authorized(req) {
@@ -32,13 +45,26 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		}
 		return
 	}
-	if ok && inv.help {
+	if req.Source == SourceSlash && b.Config.SlashDisabled {
+		if cmd, found := b.Config.find(inv); ok && found {
+			b.replyOldStyle(ctx, r, cmd)
+			return
+		}
+		b.reply(ctx, r, "スラッシュコマンドは、古い書き方なので使えません。何もしていません。\n"+b.help())
+		return
+	}
+	if (ok && inv.help && b.Config.Knows(inv.command)) || (mentioned && (text == "" || strings.EqualFold(text, "help") || strings.EqualFold(text, "--help"))) {
 		b.reply(ctx, r, b.help())
 		return
 	}
 	cmd, found := b.Config.find(inv)
 	if !ok || !found {
-		b.reply(ctx, r, fmt.Sprintf("「%s」という合図はありません。何もしていません。\n%s", strings.Join(strings.Fields(req.Text), " "), b.help()))
+		b.reply(ctx, r, fmt.Sprintf("「%s」という合図はありません。何もしていません。\n%s", strings.Join(strings.Fields(text), " "), b.help()))
+		return
+	}
+	if len(cmd.AllowedUsers) > 0 && !slices.Contains(cmd.AllowedUsers, req.User) {
+		b.Log.Warn("この人には許していない合図を断った", "command", cmd.String(), "user", req.User)
+		b.reply(ctx, r, fmt.Sprintf("%s は、あなたのアカウントでは使えません。何もしていません。", b.Config.typed(cmd)))
 		return
 	}
 	b.Log.Info("合図を受けた", "command", cmd.String(), "template", cmd.WorkflowTemplate, "source", req.Source, "user", req.User)
@@ -70,15 +96,33 @@ func (b *Bot) help() string {
 	var s strings.Builder
 	s.WriteString("使える合図：")
 	for _, cmd := range b.Config.Commands {
-		fmt.Fprintf(&s, "\n• `%s`：%s", cmd, cmd.Description)
+		fmt.Fprintf(&s, "\n• %s：%s", b.Config.typed(cmd), cmd.Description)
+	}
+	if b.Config.prefixIsMention() {
+		fmt.Fprintf(&s, "\n• %s `help`：この一覧を出す", b.Config.MessagePrefix)
+	}
+	if !b.Config.SlashDisabled && len(b.Config.AllowedChannels) > 0 && b.Config.MessagePrefix != "" {
+		fmt.Fprintf(&s, "\nメッセージで打つときは、`/` の代わりに %s を先頭に付けます。", prefixLabel(b.Config.MessagePrefix))
 	}
 	return s.String()
+}
+
+func (b *Bot) replyOldStyle(ctx context.Context, r Replier, cmd Command) {
+	b.reply(ctx, r, fmt.Sprintf("それは古い書き方なので、何もしていません。%s と打ってください。", b.Config.typed(cmd)))
 }
 
 func (b *Bot) reply(ctx context.Context, r Replier, text string) {
 	if err := r.Reply(ctx, text); err != nil {
 		b.Log.Error("Slack に返事を送れなかった", "err", err)
 	}
+}
+
+// prefixLabel は、使い方に出す印の書き方（メンションは、Slack が名前に変えて見せるよう、コードの書式にしない）
+func prefixLabel(prefix string) string {
+	if strings.HasPrefix(prefix, "<@") {
+		return prefix + " "
+	}
+	return "`" + prefix + "`"
 }
 
 func label(cmd Command) string {

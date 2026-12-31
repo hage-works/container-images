@@ -18,7 +18,7 @@ type Request struct {
 	Source  Source
 	User    string
 	Channel string
-	// Text は打たれた文。スラッシュコマンドなら「/コマンド 後ろの文字列」、メッセージなら本文（先頭の / は無くてもよい）
+	// Text は打たれた文。スラッシュコマンドなら「/コマンド 後ろの文字列」、メッセージなら本文（印の後の / は無くてもよい）
 	Text string
 }
 
@@ -30,6 +30,56 @@ func (c *Config) Authorized(r Request) bool {
 		return false
 	}
 	return r.Source == SourceSlash || slices.Contains(c.AllowedChannels, r.Channel)
+}
+
+// messageCommand は、メッセージの本文から合図の 1 行を取り出す。合図でなければ ok が false。
+// 読むのは最初の行だけ。Slack のコネクターなどは、投稿の後ろに送信元の行を足すことがあり、その言葉は言語の設定で変わる。
+// 全角で打たれた記号と英数字（日本語入力の「！」など）は、半角と同じに読む。
+func (c *Config) messageCommand(text string) (string, bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	line = strings.Map(func(r rune) rune {
+		if r >= '！' && r <= '～' {
+			return r - '！' + '!'
+		}
+		return r
+	}, line)
+	if c.prefixIsMention() {
+		// Slack は「<@U…>」を「<@U…|表示名>」で渡すこともある
+		id := strings.TrimSuffix(c.MessagePrefix, ">")
+		rest, ok := strings.CutPrefix(line, id)
+		name, rest, closed := strings.Cut(rest, ">")
+		if !ok || !closed || (name != "" && !strings.HasPrefix(name, "|")) {
+			return "", false
+		}
+		return strings.TrimSpace(rest), true
+	}
+	rest, ok := strings.CutPrefix(line, c.MessagePrefix)
+	return strings.TrimSpace(rest), ok
+}
+
+// prefixIsMention は、メッセージの印が bot へのメンションかを返す
+func (c *Config) prefixIsMention() bool { return strings.HasPrefix(c.MessagePrefix, "<@") }
+
+// typed は、いま受け付ける打ち方で、この合図を書いたもの（返事に出す）
+func (c *Config) typed(cmd Command) string {
+	if !c.SlashDisabled {
+		return "`" + cmd.String() + "`"
+	}
+	body := strings.TrimPrefix(cmd.String(), "/")
+	if c.prefixIsMention() { // コードの書式の中では、Slack がメンションを名前に変えて見せない
+		return c.MessagePrefix + " `" + body + "`"
+	}
+	return "`" + c.MessagePrefix + body + "`"
+}
+
+// oldStyle は、印のないメッセージが、表の合図とちょうど同じ文かを返す。ふつうの会話には反応しない
+func (c *Config) oldStyle(text string) (Command, bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	inv, ok := parse(line)
+	if !ok || inv.help {
+		return Command{}, false
+	}
+	return c.find(inv)
 }
 
 // invocation は打たれた文を読み取ったもの
