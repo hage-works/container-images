@@ -13,7 +13,7 @@ const (
 )
 
 func (e *env) request() (Outcome, error) {
-	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 60*time.Second, 5*time.Second, 75*time.Second, 0)
+	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 60*time.Second, 5*time.Second, 75*time.Second, 0, nil)
 }
 
 func TestRequestReturnsAnswerOfItsOwnID(t *testing.T) {
@@ -48,7 +48,7 @@ func TestRequestWithoutAnswerRemovesTheRequest(t *testing.T) {
 }
 
 func (e *env) requestSilent() (Outcome, error) {
-	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 300*time.Second, 5*time.Second, 75*time.Second, 95*time.Second)
+	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 300*time.Second, 5*time.Second, 75*time.Second, 95*time.Second, []string{"person"})
 }
 
 func TestRequestTellsAStoppedAgentEarly(t *testing.T) {
@@ -85,11 +85,66 @@ func TestRequestWaitsForARunningAgent(t *testing.T) {
 func TestRequestDoesNotRemoveSomeoneElsesRequest(t *testing.T) {
 	e := newEnv(t, lease("", t0, 0))
 	e.onSleep = func(int) { e.setAnnotation(reqAn, "id2 force") }
-	if out, err := e.request(); err != nil || out.Code != OutcomeNoAnswer {
-		t.Fatalf("%+v %v", out, err)
+	if out, err := e.request(); err != nil || out.Code != OutcomeSuperseded || e.sleeps != 1 {
+		t.Fatalf("置き換わったのをすぐに見分けていない: %+v %v（%d 回待った）", out, err, e.sleeps)
 	}
 	if e.lease().Annotations[reqAn] != "id2 force" {
 		t.Fatal("後から来た頼みごとを消した")
+	}
+}
+
+func TestCancelEndsTheRequest(t *testing.T) {
+	e := newEnv(t, lease("", t0, 0))
+	e.onSleep = func(int) {
+		if err := e.r.Cancel(ctx, "example.com/", "stop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := e.request(); err != nil || out.Code != OutcomeSuperseded {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if v, ok := e.lease().Annotations[reqAn]; ok {
+		t.Fatalf("取り消した頼みごとが残った: %q", v)
+	}
+}
+
+func TestStoppedAgentReleasesOnlyListedHolders(t *testing.T) {
+	for who, left := range map[string]string{"person": "", "job": "job"} {
+		e := newEnv(t, lease(who, t0, 9000))
+		e.setAnnotation(an.AgentSeen, "last")
+		if out, err := e.requestSilent(); err != nil || out.Code != OutcomeAgentSilent {
+			t.Fatalf("%s: %+v %v", who, out, err)
+		}
+		if got := CurrentHolder(e.lease(), e.now); got != left {
+			t.Errorf("%s: 残った持ち主が %q（%q のはず）", who, got, left)
+		}
+	}
+}
+
+func TestAcquireTakesFromAHolderWhoseAgentStopped(t *testing.T) {
+	opt := AcquireOptions{AgentHolders: []string{"person"}, AgentSilent: 300 * time.Second}
+	acquire := func(e *env) Outcome {
+		t.Helper()
+		out, err := e.r.AcquireWith(ctx, "job", time.Hour, 600*time.Second, 15*time.Second, 300*time.Second, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	e := newEnv(t, lease("person", t0, 9000))
+	e.setAnnotation(an.AgentSeen, "last")
+	if out := acquire(e); out.Code != OutcomeAcquired || e.now.Sub(t0) != 300*time.Second {
+		t.Errorf("止まった機械の人の権利を 300 秒で取っていない: %+v %v", out, e.now.Sub(t0))
+	}
+	e = newEnv(t, lease("person", t0, 9000))
+	e.onSleep = func(n int) { e.setAnnotation(an.AgentSeen, e.now.String()) }
+	if out := acquire(e); out != (Outcome{OutcomeHeld, "person"}) {
+		t.Errorf("使っている人から取った: %+v", out)
+	}
+	e = newEnv(t, lease("other-job", t0, 9000))
+	e.setAnnotation(an.AgentSeen, "last")
+	if out := acquire(e); out != (Outcome{OutcomeHeld, "other-job"}) {
+		t.Errorf("一覧にない持ち主から取った: %+v", out)
 	}
 }
 

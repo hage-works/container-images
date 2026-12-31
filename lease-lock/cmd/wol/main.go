@@ -2,7 +2,8 @@
 //
 //	wol --mac AA:BB:CC:DD:EE:FF --broadcast 192.168.0.255
 //
-// 取りこぼしに備えて、--broadcast の宛先と 255.255.255.255 へ、1 秒おきに 3 回ずつ送る。
+// 取りこぼしに備えて、--broadcast の宛先と 255.255.255.255 へ、決めた間隔（既定 1 秒）で 3 回ずつ送る。
+// 眠りに入る途中の機械は、その間に届いたパケットで起きないことがある。--interval-seconds を長くすると、眠った後にも届く。
 // LAN のブロードキャストに届けるには、ホストのネットワークで動かす（Kubernetes なら hostNetwork の Pod）。
 package main
 
@@ -19,6 +20,7 @@ func main() {
 	mac := flag.String("mac", "", "起こす機械の MAC アドレス（必須）")
 	broadcast := flag.String("broadcast", "", "LAN のブロードキャストアドレス（必須）")
 	count := flag.Int("count", 3, "送る回数")
+	interval := flag.Int("interval-seconds", 1, "送る間隔の秒数")
 	flag.Parse()
 	if *mac == "" || *broadcast == "" {
 		fmt.Fprintln(os.Stderr, "--mac と --broadcast を指定してください")
@@ -38,7 +40,7 @@ func main() {
 		}
 		fmt.Printf("マジックパケットを送った（%d 回目）\n", i+1)
 		if i+1 < *count {
-			time.Sleep(time.Second)
+			time.Sleep(time.Duration(*interval) * time.Second)
 		}
 	}
 }

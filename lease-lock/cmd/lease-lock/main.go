@@ -9,7 +9,7 @@
 //	lease-lock await   --namespace NS --lease NAME --annotation-prefix P --wait-seconds N
 //
 // kube-apiserver には Pod の ServiceAccount で接続する（rest.InClusterConfig）。
-// 終了コード：0 成功、1 失敗、2 引数の誤り、3 待つ上限を過ぎた（acquire：ほかの持ち主がいるまま、request：答えが無いまま・相手が止まっている、await：生存の印が変わらないまま）。
+// 終了コード：0 成功、1 失敗、2 引数の誤り、3 待つ上限を過ぎた（acquire：ほかの持ち主がいるまま、request：答えが無いまま・相手が止まっている・取り消された、await：生存の印が変わらないまま）。
 // acquire・request・await に --out を付けると、結果を --say の文にしてファイルに書き、待つ上限を過ぎたときも 0 で終わる
 // （Argo Workflows の出力として、頼んだ人に理由を返すため）。
 package main
@@ -58,7 +58,9 @@ func main() {
 	reqMode := fs.String("mode", "", "request：頼みごとのやり方（必須。空白を含まない）")
 	confirm := fs.String("confirm", "", "request：この答えのとき、見張られる側の生存の印が止まったことを確かめる")
 	confirmFor := fs.Int("confirm-seconds", 75, "request：--confirm のとき、生存の印が変わらないことを見る秒数")
-	silent := fs.Int("agent-silent-seconds", 0, "request：答えを待つ間、見張られる側の生存の印がこの秒数変わらなければ、止まっているとみなして agent-silent で終わる（0 なら見ない）")
+	silent := fs.Int("agent-silent-seconds", 0, "acquire・request：待つ間、見張られる側の生存の印がこの秒数変わらなければ、止まっているとみなす。request は agent-silent で終わる（0 なら見ない）")
+	agentHolders := fs.String("agent-holders", "", "acquire・request：見張られる側が動いている間だけ意味のある持ち主（コンマ区切り）。--agent-silent-seconds で止まっているとみなしたら、acquire はその持ち主から取り、request はその持ち主の権利を手放す")
+	cancel := fs.String("cancel-request", "", "acquire：権利を見る前に、残っているこの名前の頼みごとを取り消す（後から来た合図を優先する）")
 	outFile := fs.String("out", "", "acquire・request・await：結果の文を書くファイル")
 	say := lock.Sayings{}
 	fs.Var(say, "say", "acquire・request・await：結果の言葉と文（言葉=文。{detail} は補足に置き換わる。何度でも書ける）")
@@ -127,6 +129,12 @@ func main() {
 		Sleep:       time.Sleep,
 		Logf:        logf,
 	}
+	list := func(v string) []string {
+		if v == "" {
+			return nil
+		}
+		return strings.Split(v, ",")
+	}
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	every := func(def int) time.Duration {
 		if *interval > 0 {
@@ -148,7 +156,7 @@ func main() {
 			}
 			os.Exit(0)
 		}
-		if o.Code == lock.OutcomeHeld || o.Code == lock.OutcomeNoAnswer || o.Code == lock.OutcomeAgentSilent {
+		if o.Code == lock.OutcomeHeld || o.Code == lock.OutcomeNoAnswer || o.Code == lock.OutcomeAgentSilent || o.Code == lock.OutcomeSuperseded {
 			os.Exit(lock.ExitWaitExceeded)
 		}
 		os.Exit(0)
@@ -160,13 +168,17 @@ func main() {
 			fmt.Fprintln(os.Stderr, "--hold-seconds を 1 以上で指定してください")
 			os.Exit(2)
 		}
-		opt := lock.AcquireOptions{UntilExpiry: *untilExpiry}
-		if *takeOver != "" {
-			opt.TakeOver = strings.Split(*takeOver, ",")
+		if *cancel != "" {
+			if err := r.Cancel(ctx, *prefix, *cancel); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
 		}
+		opt := lock.AcquireOptions{UntilExpiry: *untilExpiry, AgentHolders: list(*agentHolders), AgentSilent: sec(*silent)}
+		opt.TakeOver = list(*takeOver)
 		finish(r.AcquireWith(ctx, *holder, sec(*hold), sec(*wait), every(15), sec(*holderStale), opt))
 	case "request":
-		finish(r.Request(ctx, *prefix, *reqName, *reqID, *reqMode, *confirm, sec(*wait), every(5), sec(*confirmFor), sec(*silent)))
+		finish(r.Request(ctx, *prefix, *reqName, *reqID, *reqMode, *confirm, sec(*wait), every(5), sec(*confirmFor), sec(*silent), list(*agentHolders)))
 	case "await":
 		finish(r.Await(ctx, sec(*wait), every(5)))
 	case "release":
