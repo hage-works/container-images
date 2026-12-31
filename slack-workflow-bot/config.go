@@ -16,6 +16,9 @@ type Config struct {
 	AllowedUsers []string `yaml:"allowedUsers"`
 	// AllowedChannels は、メッセージの合図を受け付ける Slack のチャンネル ID（スラッシュコマンドには使わない）。空ならメッセージは受けない
 	AllowedChannels []string `yaml:"allowedChannels"`
+	// MessagePrefix は、メッセージの合図の先頭に付ける印（例 "!"。「!restart web」）。bot へのメンション（"<@U…>"）も書ける。
+	// 空なら、印なしで表のコマンドから始まるメッセージを合図にする
+	MessagePrefix string `yaml:"messagePrefix"`
 	// Namespace は Workflow を作る名前空間
 	Namespace string `yaml:"namespace"`
 	// WaitTimeout は Workflow が終わるのを待つ上限（例 "10m"）。空なら 10 分
@@ -34,6 +37,8 @@ type Command struct {
 	Target           string `yaml:"target"`
 	WorkflowTemplate string `yaml:"workflowTemplate"`
 	Description      string `yaml:"description"`
+	// SlashOnly なら、スラッシュコマンドだけで受け付ける（メッセージは、ほかのアプリが人の名前で投稿できるため）
+	SlashOnly bool `yaml:"slashOnly"`
 }
 
 // String は打つときの形
@@ -70,6 +75,9 @@ func ParseConfig(b []byte) (*Config, error) {
 	}
 	if len(c.Commands) == 0 {
 		return nil, fmt.Errorf("commands が空")
+	}
+	if strings.HasPrefix(c.MessagePrefix, "/") || strings.ContainsAny(c.MessagePrefix, " \t\r\n") {
+		return nil, fmt.Errorf("messagePrefix は空白を含まず、/ で始めない: %q", c.MessagePrefix)
 	}
 	c.waitTimeout = 10 * time.Minute
 	if c.WaitTimeout != "" {

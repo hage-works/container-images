@@ -18,7 +18,7 @@ type Request struct {
 	Source  Source
 	User    string
 	Channel string
-	// Text は打たれた文。スラッシュコマンドなら「/コマンド 後ろの文字列」、メッセージなら本文（先頭の / は無くてもよい）
+	// Text は打たれた文。スラッシュコマンドなら「/コマンド 後ろの文字列」、メッセージなら本文（印の後の / は無くてもよい）
 	Text string
 }
 
@@ -30,6 +30,21 @@ func (c *Config) Authorized(r Request) bool {
 		return false
 	}
 	return r.Source == SourceSlash || slices.Contains(c.AllowedChannels, r.Channel)
+}
+
+// messageCommand は、メッセージの本文から合図の 1 行を取り出す。合図でなければ ok が false。
+// 読むのは最初の行だけ。Slack のコネクターなどは、投稿の後ろに送信元の行を足すことがあり、その言葉は言語の設定で変わる。
+// 全角で打たれた記号と英数字（日本語入力の「！」など）は、半角と同じに読む。
+func (c *Config) messageCommand(text string) (string, bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	line = strings.Map(func(r rune) rune {
+		if r >= '！' && r <= '～' {
+			return r - '！' + '!'
+		}
+		return r
+	}, line)
+	rest, ok := strings.CutPrefix(line, c.MessagePrefix)
+	return strings.TrimSpace(rest), ok
 }
 
 // invocation は打たれた文を読み取ったもの

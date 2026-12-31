@@ -21,7 +21,14 @@ type Bot struct {
 
 // Handle は 1 つの合図を処理する。この bot あてでない・許していないメッセージには、何もしない（返事もしない）。
 func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
-	inv, ok := parse(req.Text)
+	text := req.Text
+	if req.Source == SourceMessage {
+		var isCommand bool
+		if text, isCommand = b.Config.messageCommand(text); !isCommand {
+			return
+		}
+	}
+	inv, ok := parse(text)
 	if !b.Config.Knows(inv.command) {
 		return
 	}
@@ -38,7 +45,11 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 	}
 	cmd, found := b.Config.find(inv)
 	if !ok || !found {
-		b.reply(ctx, r, fmt.Sprintf("「%s」という合図はありません。何もしていません。\n%s", strings.Join(strings.Fields(req.Text), " "), b.help()))
+		b.reply(ctx, r, fmt.Sprintf("「%s」という合図はありません。何もしていません。\n%s", strings.Join(strings.Fields(text), " "), b.help()))
+		return
+	}
+	if cmd.SlashOnly && req.Source != SourceSlash {
+		b.reply(ctx, r, fmt.Sprintf("`%s` は、スラッシュコマンドで打ったときだけ受け付けます。何もしていません。", cmd))
 		return
 	}
 	b.Log.Info("合図を受けた", "command", cmd.String(), "template", cmd.WorkflowTemplate, "source", req.Source, "user", req.User)
@@ -71,6 +82,12 @@ func (b *Bot) help() string {
 	s.WriteString("使える合図：")
 	for _, cmd := range b.Config.Commands {
 		fmt.Fprintf(&s, "\n• `%s`：%s", cmd, cmd.Description)
+		if cmd.SlashOnly {
+			s.WriteString("（スラッシュコマンドだけ）")
+		}
+	}
+	if len(b.Config.AllowedChannels) > 0 && b.Config.MessagePrefix != "" {
+		fmt.Fprintf(&s, "\nメッセージで打つときは、`/` の代わりに %s を先頭に付けます。", prefixLabel(b.Config.MessagePrefix))
 	}
 	return s.String()
 }
@@ -79,6 +96,14 @@ func (b *Bot) reply(ctx context.Context, r Replier, text string) {
 	if err := r.Reply(ctx, text); err != nil {
 		b.Log.Error("Slack に返事を送れなかった", "err", err)
 	}
+}
+
+// prefixLabel は、使い方に出す印の書き方（メンションは、Slack が名前に変えて見せるよう、コードの書式にしない）
+func prefixLabel(prefix string) string {
+	if strings.HasPrefix(prefix, "<@") {
+		return prefix + " "
+	}
+	return "`" + prefix + "`"
 }
 
 func label(cmd Command) string {

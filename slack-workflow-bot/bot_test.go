@@ -66,6 +66,8 @@ func TestParseConfigRejects(t *testing.T) {
 		"対象に空白":        head + "commands: [{command: /a, target: x y, workflowTemplate: t}]\n",
 		"重なり":          head + "commands: [{command: /a, target: x, workflowTemplate: t}, {command: /A, target: X, workflowTemplate: u}]\n",
 		"知らない項目":       head + cmd + "unknown: 1\n",
+		"印がスラッシュ":      head + cmd + "messagePrefix: /\n",
+		"印に空白":         head + cmd + "messagePrefix: \"! \"\n",
 		"待つ時間が読めない":    head + cmd + "waitTimeout: soon\n",
 		"待つ時間が長すぎる":    head + cmd + "waitTimeout: 30m\n",
 	}
@@ -316,5 +318,62 @@ func TestMessageOutputs(t *testing.T) {
 	}, "status", "outputs", "parameters")
 	if got := messageOutputs(wf); got != "起こしました\n動きました" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func prefixedBot(t *testing.T, prefix string, sub Submitter) *Bot {
+	t.Helper()
+	y := strings.Replace(testConfig, "    description: web をすぐ止める\n", "    description: web をすぐ止める\n    slashOnly: true\n", 1)
+	c, err := ParseConfig([]byte("messagePrefix: \"" + prefix + "\"\n" + y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Bot{Config: c, Submitter: sub, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+}
+
+func TestHandleMessagePrefix(t *testing.T) {
+	cases := []struct{ prefix, text, template string }{
+		{"!", "!start web", "start-web"},
+		{"!", "!start web\n*Sent using* Example", "start-web"}, // 後ろに足された送信元の行は読まない
+		{"!", "！ｓｔａｒｔ　ｗｅｂ", "start-web"},
+		{"!", "! start web", "start-web"},
+		{"!", "!/start web", "start-web"},
+		{"!", "start web", ""},
+		{"!", "/start web", ""},
+		{"!", "おはよう\n!start web", ""},
+		{"!", "!すごい", ""},
+		{"!", "!", ""},
+		{"<@U_BOT>", "<@U_BOT> start web\n*Sent using* Example", "start-web"},
+		{"<@U_BOT>", "<@U_OTHER> start web", ""},
+		{"", "start web\n*Sent using* Example", "start-web"},
+	}
+	for _, tc := range cases {
+		sub, r := &fakeSubmitter{result: Result{Phase: "Succeeded"}}, &fakeReplier{}
+		prefixedBot(t, tc.prefix, sub).Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: tc.text}, r)
+		got := ""
+		if len(sub.submitted) > 0 {
+			got = sub.submitted[0].WorkflowTemplate
+		}
+		if got != tc.template || (tc.template == "" && len(r.texts) != 0) {
+			t.Errorf("印 %q の %q: %q を期待したが %q（返事 %q）", tc.prefix, tc.text, tc.template, got, r.texts)
+		}
+	}
+}
+
+func TestHandleSlashOnly(t *testing.T) {
+	sub, r := &fakeSubmitter{result: Result{Phase: "Succeeded"}}, &fakeReplier{}
+	b := prefixedBot(t, "!", sub)
+	b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "!stop --force web"}, r)
+	if len(sub.submitted) != 0 || len(r.texts) != 1 || !strings.Contains(r.texts[0], "スラッシュコマンドで打ったときだけ") {
+		t.Fatalf("メッセージでは断るはず: %+v %q", sub.submitted, r.texts)
+	}
+	b.Handle(context.Background(), Request{Source: SourceSlash, User: "U_OWNER", Text: "/stop --force web"}, r)
+	if len(sub.submitted) != 1 || sub.submitted[0].WorkflowTemplate != "stop-web-force" {
+		t.Fatalf("スラッシュコマンドでは出すはず: %+v", sub.submitted)
+	}
+	r.texts = nil
+	b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "!stop"}, r)
+	if len(r.texts) != 1 || !strings.Contains(r.texts[0], "（スラッシュコマンドだけ）") || !strings.Contains(r.texts[0], "`!`") {
+		t.Fatalf("使い方に印と制限が出るはず: %q", r.texts)
 	}
 }
