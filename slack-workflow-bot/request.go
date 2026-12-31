@@ -32,17 +32,30 @@ func (c *Config) Authorized(r Request) bool {
 	return r.Source == SourceSlash || slices.Contains(c.AllowedChannels, r.Channel)
 }
 
-// messageCommand は、メッセージの本文から合図の 1 行を取り出す。合図でなければ ok が false。
-// 読むのは最初の行だけ。Slack のコネクターなどは、投稿の後ろに送信元の行を足すことがあり、その言葉は言語の設定で変わる。
+// withoutTrailer は、設定した送信元の文（messageTrailers。Slack のコネクターなどが投稿の後ろに足す）を末尾から 1 つだけ除き、
+// 残りの言葉を空白 1 つでつなぐ。送信元の文の前は、Slack の画面では改行でも、イベントの text では改行とは限らないので、空白の種類は見ない。
+// ほかの言葉は残す（余分な言葉のある合図を、黙って動かさない）。
+func (c *Config) withoutTrailer(text string) string {
+	words := strings.Fields(text)
+	for _, t := range c.MessageTrailers {
+		trailer := strings.Fields(t)
+		if n := len(words) - len(trailer); n >= 0 && slices.Equal(words[n:], trailer) {
+			words = words[:n]
+			break
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// messageCommand は、メッセージの本文から合図を取り出す。合図でなければ ok が false。
 // 全角で打たれた記号と英数字（日本語入力の「！」など）は、半角と同じに読む。
 func (c *Config) messageCommand(text string) (string, bool) {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	line = strings.Map(func(r rune) rune {
+	line := strings.Map(func(r rune) rune {
 		if r >= '！' && r <= '～' {
 			return r - '！' + '!'
 		}
 		return r
-	}, line)
+	}, c.withoutTrailer(text))
 	if c.prefixIsMention() {
 		// Slack は「<@U…>」を「<@U…|表示名>」で渡すこともある
 		id := strings.TrimSuffix(c.MessagePrefix, ">")
@@ -74,8 +87,7 @@ func (c *Config) typed(cmd Command) string {
 
 // oldStyle は、印のないメッセージが、表の合図とちょうど同じ文かを返す。ふつうの会話には反応しない
 func (c *Config) oldStyle(text string) (Command, bool) {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	inv, ok := parse(line)
+	inv, ok := parse(c.withoutTrailer(text))
 	if !ok || inv.help {
 		return Command{}, false
 	}

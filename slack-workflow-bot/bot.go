@@ -59,6 +59,8 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 	}
 	cmd, found := b.Config.find(inv)
 	if !ok || !found {
+		// 受け取ったままの文を残す（見えない文字や空白の違いを、後から確かめられるように）
+		b.Log.Warn("知らない合図を断った", "source", req.Source, "user", req.User, "text", fmt.Sprintf("%+q", req.Text))
 		b.reply(ctx, r, fmt.Sprintf("「%s」という合図はありません。何もしていません。\n%s", strings.Join(strings.Fields(text), " "), b.help()))
 		return
 	}

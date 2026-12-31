@@ -71,6 +71,7 @@ func TestParseConfigRejects(t *testing.T) {
 		"メンションの形が違う":       head + cmd + "messagePrefix: \"<@U|bot>\"\n",
 		"スラッシュもメッセージも使えない": head + cmd + "slashDisabled: true\n",
 		"合図の人が全体にいない":      head + "commands: [{command: /a, target: x, workflowTemplate: t, allowedUsers: [V]}]\n",
+		"送信元の文が空":          head + cmd + "messageTrailers: [\" \"]\n",
 		"待つ時間が読めない":        head + cmd + "waitTimeout: soon\n",
 		"待つ時間が長すぎる":        head + cmd + "waitTimeout: 30m\n",
 	}
@@ -328,7 +329,7 @@ func prefixedBot(t *testing.T, prefix string, sub Submitter) *Bot {
 	t.Helper()
 	y := strings.Replace(testConfig, "    description: web をすぐ止める\n", "    description: web をすぐ止める\n    allowedUsers: [U_OWNER]\n", 1)
 	y = strings.Replace(y, "allowedUsers: [U_OWNER]", "allowedUsers: [U_OWNER, U_AGENT]", 1)
-	c, err := ParseConfig([]byte("messagePrefix: \"" + prefix + "\"\n" + y))
+	c, err := ParseConfig([]byte("messagePrefix: \"" + prefix + "\"\nmessageTrailers: [\"*Sent using* Example\", \"*使用して送信されました* Claude\"]\n" + y))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +342,7 @@ func TestHandleMessagePrefix(t *testing.T) {
 		old                    bool // 古い書き方として、新しい書き方を返す
 	}{
 		{"!", "!start web", "start-web", false},
-		{"!", "!start web\n*Sent using* Example", "start-web", false}, // 後ろに足された送信元の行は読まない
+		{"!", "!start web\n*Sent using* Example", "start-web", false}, // 後ろに足された送信元の文は読まない
 		{"!", "！ｓｔａｒｔ　ｗｅｂ", "start-web", false},
 		{"!", "! start web", "start-web", false},
 		{"!", "!/start web", "start-web", false},
@@ -351,6 +352,10 @@ func TestHandleMessagePrefix(t *testing.T) {
 		{"!", "!すごい", "", false},
 		{"!", "!", "", false},
 		{"<@U_BOT>", "<@U_BOT> start web\n*Sent using* Example", "start-web", false},
+		// 実際に届いた文。Slack の画面では 2 行でも、イベントでは改行でない空白でつながっていた
+		{"<@U_BOT>", "<@U_BOT> start web *使用して送信されました* Claude", "start-web", false},
+		{"<@U_BOT>", "<@U_BOT> start web\n*使用して送信されました* Claude", "start-web", false},
+		{"<@U_BOT>", "<@U_BOT|bot> start web\u00a0\u2028*使用して送信されました*\u00a0Claude", "start-web", false},
 		{"<@U_BOT>", "<@U_BOT|bot> start web", "start-web", false},
 		{"<@U_BOT>", "<@U_BOT>start web", "start-web", false},
 		{"<@U_BOT>", "<@U_OTHER> start web", "", false},
@@ -439,9 +444,17 @@ func TestHandleMentionAnswersUnknown(t *testing.T) {
 	for text, want := range map[string]string{
 		"<@U_BOT>":                            "使える合図",
 		"<@U_BOT> help\n*Sent using* Example": "使える合図",
-		"<@U_BOT> HELP":                       "使える合図",
-		"<@U_BOT> --help":                     "使える合図",
-		"<@U_BOT> strat web":                  "「strat web」という合図はありません",
+		"<@U_BOT> help *使用して送信されました* Claude": "使える合図",
+		"<@U_BOT> *使用して送信されました* Claude":      "使える合図",
+		// 設定した送信元の文のほかは、何も黙って捨てない
+		"<@U_BOT> start web\nお願いします":                                   "「start web お願いします」という合図はありません",
+		"<@U_BOT> start web *使用して送信されました* Other":                       "「start web *使用して送信されました* Other」という合図はありません",
+		"<@U_BOT> start web *使用して送信されました* Claude 後で":                   "「start web *使用して送信されました* Claude 後で」という合図はありません",
+		"<@U_BOT> start web お願い *使用して送信されました* Claude":                  "「start web お願い」という合図はありません",
+		"<@U_BOT> start web *Sent using* Example *使用して送信されました* Claude": "「start web *Sent using* Example」という合図はありません",
+		"<@U_BOT> HELP":      "使える合図",
+		"<@U_BOT> --help":    "使える合図",
+		"<@U_BOT> strat web": "「strat web」という合図はありません",
 	} {
 		sub, r := &fakeSubmitter{}, &fakeReplier{}
 		b := prefixedBot(t, "<@U_BOT>", sub)
