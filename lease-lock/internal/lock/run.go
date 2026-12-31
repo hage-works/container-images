@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -45,15 +46,35 @@ func (r *Runner) put(ctx context.Context, l *coordinationv1.Lease) error {
 // Acquire は、持ち主がいないか期限が切れていれば取る。持ち主の生存の印が holderStale 変わらなければ、その持ち主は止まったものとして取る。
 // ほかの持ち主がいれば interval おきに読み直し、wait を過ぎたら ExitWaitExceeded を返す。
 func (r *Runner) Acquire(ctx context.Context, holder string, hold, wait, interval, holderStale time.Duration) (int, error) {
+	out, err := r.AcquireWith(ctx, holder, hold, wait, interval, holderStale, AcquireOptions{})
+	switch {
+	case err != nil:
+		return 1, err
+	case out.Code == OutcomeHeld:
+		return ExitWaitExceeded, nil
+	}
+	return 0, nil
+}
+
+// AcquireOptions は、取り方の違い。
+type AcquireOptions struct {
+	// TakeOver の持ち主からは、待たずに引き継ぐ
+	TakeOver []string
+	// UntilExpiry なら持ち主の生存の印を書かず、期限だけで切れる持ち方にする（取った後に見張りを動かさない使い方）
+	UntilExpiry bool
+}
+
+// AcquireWith は、Acquire に取り方の違いを足したもの。結果は acquired か held（補足は持ち主）。
+func (r *Runner) AcquireWith(ctx context.Context, holder string, hold, wait, interval, holderStale time.Duration, opt AcquireOptions) (Outcome, error) {
 	deadline := r.Now().Add(wait)
 	var other Unchanged
 	for {
 		if err := ctx.Err(); err != nil {
-			return 1, err
+			return Outcome{}, err
 		}
 		l, err := r.get(ctx)
 		if err != nil {
-			return 1, err
+			return Outcome{}, err
 		}
 		now := r.Now()
 		who := CurrentHolder(l, now)
@@ -65,21 +86,29 @@ func (r *Runner) Acquire(ctx context.Context, holder string, hold, wait, interva
 				who = ""
 			}
 		}
+		if who != holder && slices.Contains(opt.TakeOver, who) {
+			r.Logf("%s から引き継ぐ", who)
+			who = ""
+		}
 		if who == "" || who == holder {
-			err := r.put(ctx, r.Annotations.Taken(l, holder, hold, now))
+			n := r.Annotations.Taken(l, holder, hold, now)
+			if opt.UntilExpiry {
+				n = r.Annotations.Unpinned(n)
+			}
+			err := r.put(ctx, n)
 			if err == nil {
 				r.Logf("Lease %s の権利を取った: 持ち主 %s、期限 %d 秒", r.Name, holder, int(hold.Seconds()))
-				return 0, nil
+				return Outcome{Code: OutcomeAcquired, Detail: holder}, nil
 			}
 			if !apierrors.IsConflict(err) {
-				return 1, err
+				return Outcome{}, err
 			}
 			r.Logf("ほかの人と同時に書いた（409）。読み直す")
 			continue
 		}
 		if !now.Before(deadline) {
 			r.Logf("%s が持っていたので取らなかった（%d 秒待った）", who, int(wait.Seconds()))
-			return ExitWaitExceeded, nil
+			return Outcome{Code: OutcomeHeld, Detail: who}, nil
 		}
 		r.Logf("%s が持っている。待つ（上限 %d 秒）", who, int(wait.Seconds()))
 		r.Sleep(interval)

@@ -1,0 +1,123 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	yaml "go.yaml.in/yaml/v4"
+)
+
+// Config は bot の設定。許す人・チャンネル・合図の表は、使う側が渡す。
+type Config struct {
+	// AllowedUsers は合図を受け付ける Slack のユーザー ID
+	AllowedUsers []string `yaml:"allowedUsers"`
+	// AllowedChannels は、メッセージの合図を受け付ける Slack のチャンネル ID（スラッシュコマンドには使わない）。空ならメッセージは受けない
+	AllowedChannels []string `yaml:"allowedChannels"`
+	// Namespace は Workflow を作る名前空間
+	Namespace string `yaml:"namespace"`
+	// WaitTimeout は Workflow が終わるのを待つ上限（例 "10m"）。空なら 10 分
+	WaitTimeout string `yaml:"waitTimeout"`
+	// Commands は合図と WorkflowTemplate の表
+	Commands []Command `yaml:"commands"`
+
+	waitTimeout time.Duration
+}
+
+// Command は 1 つの合図。「<Command> [<Option>] <Target>」を WorkflowTemplate に結びつける。
+// 例：command: /restart、option: --force、target: web は「/restart --force web」
+type Command struct {
+	Command          string `yaml:"command"`
+	Option           string `yaml:"option"`
+	Target           string `yaml:"target"`
+	WorkflowTemplate string `yaml:"workflowTemplate"`
+	Description      string `yaml:"description"`
+}
+
+// String は打つときの形
+func (c Command) String() string {
+	if c.Option == "" {
+		return c.Command + " " + c.Target
+	}
+	return c.Command + " " + c.Option + " " + c.Target
+}
+
+// LoadConfig は YAML の設定を読んで確かめる
+func LoadConfig(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("設定を読めない: %w", err)
+	}
+	return ParseConfig(b)
+}
+
+// responseURLLifetime は、スラッシュコマンドの返事の URL（response_url）が使える時間。これより長く待つと結果を返せない
+const responseURLLifetime = 30 * time.Minute
+
+// ParseConfig は YAML の設定を解釈して確かめる
+func ParseConfig(b []byte) (*Config, error) {
+	var c Config
+	if err := yaml.Load(b, &c, yaml.WithKnownFields()); err != nil {
+		return nil, fmt.Errorf("設定を解釈できない: %w", err)
+	}
+	if len(c.AllowedUsers) == 0 {
+		return nil, fmt.Errorf("allowedUsers が空（誰の合図も受けない設定は誤り）")
+	}
+	if c.Namespace == "" {
+		return nil, fmt.Errorf("namespace が空")
+	}
+	if len(c.Commands) == 0 {
+		return nil, fmt.Errorf("commands が空")
+	}
+	c.waitTimeout = 10 * time.Minute
+	if c.WaitTimeout != "" {
+		d, err := time.ParseDuration(c.WaitTimeout)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("waitTimeout を解釈できない: %q", c.WaitTimeout)
+		}
+		c.waitTimeout = d
+	}
+	if c.waitTimeout >= responseURLLifetime {
+		return nil, fmt.Errorf("waitTimeout は %s より短くする（スラッシュコマンドに結果を返せる時間）: %s", responseURLLifetime, c.waitTimeout)
+	}
+	seen := map[string]bool{}
+	for _, cmd := range c.Commands {
+		if !strings.HasPrefix(cmd.Command, "/") || len(cmd.Command) < 2 {
+			return nil, fmt.Errorf("command は / で始める: %q", cmd.Command)
+		}
+		if cmd.Target == "" || cmd.WorkflowTemplate == "" {
+			return nil, fmt.Errorf("合図には target と workflowTemplate が要る: %+v", cmd)
+		}
+		if cmd.Option != "" && !strings.HasPrefix(cmd.Option, "--") {
+			return nil, fmt.Errorf("option は -- で始める: %q", cmd.Option)
+		}
+		// 打たれた文と同じ読み方で読んで、自分に戻るかを確かめる（空白や、help などの紛らわしい名前を止める）
+		inv, ok := parse(cmd.String())
+		if !ok || inv.help || !inv.matches(cmd) {
+			return nil, fmt.Errorf("打っても読み取れない合図: %q", cmd)
+		}
+		key := strings.ToLower(cmd.String())
+		if seen[key] {
+			return nil, fmt.Errorf("合図が重なっている: %q", cmd)
+		}
+		seen[key] = true
+	}
+	return &c, nil
+}
+
+// Knows は、このスラッシュコマンドが表にあるかを返す
+func (c *Config) Knows(command string) bool {
+	return slices.ContainsFunc(c.Commands, func(cmd Command) bool { return strings.EqualFold(cmd.Command, command) })
+}
+
+// find は、読み取った合図を表から引く
+func (c *Config) find(inv invocation) (Command, bool) {
+	for _, cmd := range c.Commands {
+		if inv.matches(cmd) {
+			return cmd, true
+		}
+	}
+	return Command{}, false
+}
