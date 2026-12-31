@@ -62,12 +62,16 @@ type AcquireOptions struct {
 	TakeOver []string
 	// UntilExpiry なら持ち主の生存の印を書かず、期限だけで切れる持ち方にする（取った後に見張りを動かさない使い方）
 	UntilExpiry bool
+	// AgentHolders は、エージェントが動いている間だけ意味のある持ち主（その機械を使っている人など）。エージェントの生存の印が
+	// AgentSilent の間変わらなければ、機械は止まっているとみなして、期限の前でも取る。AgentSilent が 0 なら見ない
+	AgentHolders []string
+	AgentSilent  time.Duration
 }
 
 // AcquireWith は、Acquire に取り方の違いを足したもの。結果は acquired か held（補足は持ち主）。
 func (r *Runner) AcquireWith(ctx context.Context, holder string, hold, wait, interval, holderStale time.Duration, opt AcquireOptions) (Outcome, error) {
 	deadline := r.Now().Add(wait)
-	var other Unchanged
+	var other, agent Unchanged
 	for {
 		if err := ctx.Err(); err != nil {
 			return Outcome{}, err
@@ -77,6 +81,8 @@ func (r *Runner) AcquireWith(ctx context.Context, holder string, hold, wait, int
 			return Outcome{}, err
 		}
 		now := r.Now()
+		seen := l.Annotations[r.Annotations.AgentSeen]
+		agentQuiet := agent.Observe(seen, now)
 		who := CurrentHolder(l, now)
 		if who != "" && who != holder {
 			beat := r.Annotations.HeartbeatOf(l, who)
@@ -85,6 +91,10 @@ func (r *Runner) AcquireWith(ctx context.Context, holder string, hold, wait, int
 				r.Logf("%s の生存の印が %d 秒変わらない。%s は止まったものとして取る", who, int(quiet.Seconds()), who)
 				who = ""
 			}
+		}
+		if who != holder && opt.AgentSilent > 0 && seen != "" && agentQuiet >= opt.AgentSilent && slices.Contains(opt.AgentHolders, who) {
+			r.Logf("見張られる側の生存の印が %d 秒変わらない。%s はもう使っていないものとして取る", int(agentQuiet.Seconds()), who)
+			who = ""
 		}
 		if who != holder && slices.Contains(opt.TakeOver, who) {
 			r.Logf("%s から引き継ぐ", who)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ const (
 	OutcomeHeld         = "held"          // ほかの持ち主がいて取らなかった（補足は持ち主）
 	OutcomeAlive        = "alive"         // エージェントの生存の印が変わった
 	OutcomeNoAnswer     = "no-answer"     // 上限まで答え（生存の印の変化）が無かった（補足は最後の生存の印）
+	OutcomeAgentSilent  = "agent-silent"  // 答えを待つ間、生存の印が決めた秒数変わらなかった（補足は最後の生存の印）
+	OutcomeSuperseded   = "superseded"    // 答えの前に、頼みごとが後から来たものに置き換わったか、取り消された
 	OutcomeStillRunning = "still-running" // 止まるはずの答えの後も、生存の印が変わり続けている
 )
 
@@ -61,8 +64,12 @@ func (r *Runner) update(ctx context.Context, change func(*coordinationv1.Lease) 
 
 // Request は、エージェントに頼みごとを書き、答えを待つ。
 //   - wait を過ぎても答えが無ければ、頼みごとを消して no-answer を返す（後で起きたエージェントに、古い頼みごとを残さない）。
+//   - silent が 0 より大きく、待つ間にエージェントの生存の印が silent の間変わらなければ、wait を待たずに頼みごとを消し、
+//     agent-silent を返す（止まっているエージェントを、答えの遅いエージェントと見分ける）。
+//     このとき、releaseHolders の持ち主が権利を持っていれば手放す（更新するはずのエージェントが止まっているため）。
+//   - 答えの前に、自分の頼みごとがほかの頼みごとに置き換わったか消されていたら、待たずに superseded を返す。
 //   - 答えが confirm と同じなら、エージェントの生存の印が confirmFor の間変わらないことを確かめる。変わったら still-running を返す。
-func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm string, wait, interval, confirmFor time.Duration) (Outcome, error) {
+func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm string, wait, interval, confirmFor, silent time.Duration, releaseHolders []string) (Outcome, error) {
 	reqKey, ansKey := requestKey(prefix, name), answerKey(prefix, name)
 	want := id + " " + mode
 	err := r.update(ctx, func(l *coordinationv1.Lease) *coordinationv1.Lease {
@@ -78,6 +85,8 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 	}
 	r.Logf("頼みごと %s（%s）を書いた。答えを待つ（上限 %d 秒）", name, mode, int(wait.Seconds()))
 	deadline := r.Now().Add(wait)
+	unanswered := OutcomeNoAnswer
+	var agent Unchanged
 	for {
 		if err := ctx.Err(); err != nil {
 			return Outcome{}, err
@@ -91,6 +100,14 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 				return r.confirmStopped(ctx, out, l.Annotations[r.Annotations.AgentSeen], interval, confirmFor)
 			}
 			return out, nil
+		} else if l.Annotations[reqKey] != want {
+			// エージェントは頼みごとを消すのと答えを書くのを 1 回の書き込みで行うので、答えが無いのに消えていれば、エージェントの仕事ではない
+			r.Logf("頼みごとが、後から来たものに置き換わったか取り消された")
+			return Outcome{Code: OutcomeSuperseded}, nil
+		} else if quiet := agent.Observe(l.Annotations[r.Annotations.AgentSeen], r.Now()); silent > 0 && quiet >= silent {
+			r.Logf("見張られる側の生存の印が %d 秒変わらない（止まっている）", int(quiet.Seconds()))
+			unanswered = OutcomeAgentSilent
+			break
 		}
 		if !r.Now().Before(deadline) {
 			break
@@ -107,9 +124,14 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 			return nil
 		}
 		if l.Annotations[reqKey] != want {
+			unanswered = OutcomeSuperseded
 			return nil
 		}
 		n := l.DeepCopy()
+		if who := CurrentHolder(l, r.Now()); unanswered == OutcomeAgentSilent && slices.Contains(releaseHolders, who) {
+			r.Logf("%s の権利を手放す", who)
+			n = r.Annotations.Released(l)
+		}
 		delete(n.Annotations, reqKey)
 		return n
 	})
@@ -122,8 +144,26 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 		}
 		return *late, nil
 	}
+	if unanswered == OutcomeSuperseded {
+		return Outcome{Code: OutcomeSuperseded}, nil
+	}
 	r.Logf("答えが無かった。頼みごとを消した")
-	return Outcome{OutcomeNoAnswer, last}, nil
+	return Outcome{unanswered, last}, nil
+}
+
+// Cancel は、残っている頼みごとを消す（誰が頼んだものでも）。頼んだ側は superseded で終わる。
+func (r *Runner) Cancel(ctx context.Context, prefix, name string) error {
+	key := requestKey(prefix, name)
+	return r.update(ctx, func(l *coordinationv1.Lease) *coordinationv1.Lease {
+		v, ok := l.Annotations[key]
+		if !ok {
+			return nil
+		}
+		r.Logf("頼みごと %s（%s）を取り消す", name, v)
+		n := l.DeepCopy()
+		delete(n.Annotations, key)
+		return n
+	})
 }
 
 func answerOf(l *coordinationv1.Lease, key, id string) (Outcome, bool) {

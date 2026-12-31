@@ -16,7 +16,8 @@ Kubernetes の Lease 1 つを「持ち主が 1 人だけの排他の権利」と
 - 持ち主は注記 `<接頭辞>holder-seen` に「<持ち主> <時刻>」を書き続ける（持ち主の生存の印）。ほかの人は、印の値が自分の時計で `--holder-stale-seconds` 変わらなければ、その持ち主は止まったものとして取る。値は比べず変わったかだけを見るので、時計の差に頼らない。印の無い持ち主は期限だけで決まる。
 - 注記 `<接頭辞>stop-requested` が書かれたら、見張り（`watch`）は Workflow を止める。
 - 見張られる側（例：起こした機械の常駐）は注記 `<接頭辞>agent-seen` を書き続ける。見張りは、一度変わったのを見た後に `--agent-stale-seconds` 変わらなければ、権利を手放してから Workflow を止める。`--agent-first-seconds` を 0 より大きくすると、見張りを始めてからその秒数のあいだ一度も変わらないとき（見張られる側が動いていない）も、同じく手放して止める（既定 0 は見ない）。
-- 頼みごと（`request`）は、注記 `<接頭辞><名前>-request` に「<ID> <やり方>」を書く。エージェントは読みに行き、消してから `<接頭辞><名前>-answer` に「<ID> <答え> <補足>」を書く。エージェントに受け口は要らない。答えが無ければ、頼んだ側が頼みごとを消す。
+- 頼みごと（`request`）は、注記 `<接頭辞><名前>-request` に「<ID> <やり方>」を書く。エージェントは読みに行き、消してから `<接頭辞><名前>-answer` に「<ID> <答え> <補足>」を書く。エージェントに受け口は要らない。答えが無ければ、頼んだ側が頼みごとを消す。`--agent-silent-seconds` を付けると、待つ間にエージェントの生存の印がその秒数変わらないとき、止まっているとみなして早く終わる（`agent-silent`）。後から来た頼みごとに置き換わったときと、`acquire --cancel-request <名前>` で取り消されたときは、すぐ `superseded` で終わる。
+- エージェントが動いている間だけ意味のある持ち主（その機械を使っている人など）は、`--agent-holders` に並べる。`--agent-silent-seconds` の間エージェントの生存の印が変わらなければ、`acquire` は期限の前でも取り、`request` は手放す。
 - 書くときは読んだときの `resourceVersion` を付けるので、同時に書いたら片方が 409 で失敗し、読み直す。
 
 ## 使い方
@@ -38,12 +39,12 @@ lease-lock acquire --namespace NS --lease NAME --annotation-prefix example.com/ 
 lease-lock request --namespace NS --lease NAME --annotation-prefix example.com/ --name stop --id ID --mode normal --wait-seconds 300 --confirm stopping
 # エージェントの生存の印が変わる（動き出す）まで待つ
 lease-lock await --namespace NS --lease NAME --annotation-prefix example.com/ --wait-seconds 300
-# マジックパケットを送る（--broadcast と 255.255.255.255 の UDP 9 番へ、1 秒おきに 3 回）
+# マジックパケットを送る（--broadcast と 255.255.255.255 の UDP 9 番へ、1 秒おきに 3 回。--interval-seconds で間隔を変えられる）
 wol --mac AA:BB:CC:DD:EE:FF --broadcast 192.168.0.255
 ```
 
 - 終了コード：0 成功、1 失敗、2 引数の誤り、3 待つ上限を過ぎた（`acquire`・`request`・`await`）。
-- `acquire`・`request`・`await` に `--out <ファイル> --say <言葉>=<文>` を付けると、結果を文にしてファイルに書き、待つ上限を過ぎたときも 0 で終わる。言葉は `acquired`・`held`（補足は持ち主）・`alive`・`no-answer`（補足は最後の生存の印）・`still-running` と、エージェントの答え。文の `{detail}` は補足に置き換わる。
+- `acquire`・`request`・`await` に `--out <ファイル> --say <言葉>=<文>` を付けると、結果を文にしてファイルに書き、待つ上限を過ぎたときも 0 で終わる。言葉は `acquired`・`held`（補足は持ち主）・`alive`・`no-answer`・`agent-silent`（補足は最後の生存の印）・`superseded`・`still-running` と、エージェントの答え。文の `{detail}` は補足に置き換わる。
 - kube-apiserver には Pod の ServiceAccount で接続する。要る権限：Lease の `get`・`update`（`ensure` は `get`・`create`）、`watch` は Workflow（`argoproj.io`）の `patch`。
 - `wol` で LAN のブロードキャストに届けるには、ホストのネットワークで動かす（Kubernetes なら `hostNetwork: true` の Pod）。
 
