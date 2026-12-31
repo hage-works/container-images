@@ -5,6 +5,7 @@
 | イメージ | ディレクトリ | 何か |
 | --- | --- | --- |
 | `ghcr.io/hage-works/cucumber-ansible` | [cucumber-ansible/](cucumber-ansible/) | cucumber-js のステップから `ansible-playbook` を呼ぶシナリオを流す道具 |
+| `ghcr.io/hage-works/cluster-show` | [cluster-show/](cluster-show/) | Kubernetes のクラスタの今の様子（ノード・Pod・Argo CD・Workflow の結果）を、読むだけで人が読む短い文にする道具 |
 | `ghcr.io/hage-works/lease-lock` | [lease-lock/](lease-lock/) | Kubernetes の Lease 1 つを持ち主が 1 人だけの権利として取る・手放す・見張る道具と、Wake on LAN のマジックパケットを送る道具 |
 | `ghcr.io/hage-works/slack-workflow-bot` | [slack-workflow-bot/](slack-workflow-bot/) | Slack の合図を受けて、決めた WorkflowTemplate から Argo Workflows の Workflow を出し、結果を返す bot（Socket Mode） |
 
