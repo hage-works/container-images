@@ -60,6 +60,28 @@ func (c *Config) messageCommand(text string) (string, bool) {
 // prefixIsMention は、メッセージの印が bot へのメンションかを返す
 func (c *Config) prefixIsMention() bool { return strings.HasPrefix(c.MessagePrefix, "<@") }
 
+// typed は、いま受け付ける打ち方で、この合図を書いたもの（返事に出す）
+func (c *Config) typed(cmd Command) string {
+	if !c.SlashDisabled {
+		return "`" + cmd.String() + "`"
+	}
+	body := strings.TrimPrefix(cmd.String(), "/")
+	if c.prefixIsMention() { // コードの書式の中では、Slack がメンションを名前に変えて見せない
+		return c.MessagePrefix + " `" + body + "`"
+	}
+	return "`" + c.MessagePrefix + body + "`"
+}
+
+// oldStyle は、印のないメッセージが、表の合図とちょうど同じ文かを返す。ふつうの会話には反応しない
+func (c *Config) oldStyle(text string) (Command, bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	inv, ok := parse(line)
+	if !ok || inv.help {
+		return Command{}, false
+	}
+	return c.find(inv)
+}
+
 // invocation は打たれた文を読み取ったもの
 type invocation struct {
 	command string // 先頭の / を含む

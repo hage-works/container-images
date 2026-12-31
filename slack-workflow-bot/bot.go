@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 )
 
@@ -25,6 +26,9 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 	if req.Source == SourceMessage {
 		var isCommand bool
 		if text, isCommand = b.Config.messageCommand(text); !isCommand {
+			if cmd, old := b.Config.oldStyle(req.Text); old && b.Config.Authorized(req) {
+				b.replyOldStyle(ctx, r, cmd)
+			}
 			return
 		}
 	}
@@ -41,7 +45,15 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		}
 		return
 	}
-	if (ok && inv.help && b.Config.Knows(inv.command)) || (mentioned && (text == "" || strings.EqualFold(text, "help"))) {
+	if req.Source == SourceSlash && b.Config.SlashDisabled {
+		if cmd, found := b.Config.find(inv); ok && found {
+			b.replyOldStyle(ctx, r, cmd)
+			return
+		}
+		b.reply(ctx, r, "スラッシュコマンドは、古い書き方なので使えません。何もしていません。\n"+b.help())
+		return
+	}
+	if (ok && inv.help && b.Config.Knows(inv.command)) || (mentioned && (text == "" || strings.EqualFold(text, "help") || strings.EqualFold(text, "--help"))) {
 		b.reply(ctx, r, b.help())
 		return
 	}
@@ -50,8 +62,9 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		b.reply(ctx, r, fmt.Sprintf("「%s」という合図はありません。何もしていません。\n%s", strings.Join(strings.Fields(text), " "), b.help()))
 		return
 	}
-	if cmd.SlashOnly && req.Source != SourceSlash {
-		b.reply(ctx, r, fmt.Sprintf("`%s` は、スラッシュコマンドで打ったときだけ受け付けます。何もしていません。", cmd))
+	if len(cmd.AllowedUsers) > 0 && !slices.Contains(cmd.AllowedUsers, req.User) {
+		b.Log.Warn("この人には許していない合図を断った", "command", cmd.String(), "user", req.User)
+		b.reply(ctx, r, fmt.Sprintf("%s は、あなたのアカウントでは使えません。何もしていません。", b.Config.typed(cmd)))
 		return
 	}
 	b.Log.Info("合図を受けた", "command", cmd.String(), "template", cmd.WorkflowTemplate, "source", req.Source, "user", req.User)
@@ -83,15 +96,19 @@ func (b *Bot) help() string {
 	var s strings.Builder
 	s.WriteString("使える合図：")
 	for _, cmd := range b.Config.Commands {
-		fmt.Fprintf(&s, "\n• `%s`：%s", cmd, cmd.Description)
-		if cmd.SlashOnly {
-			s.WriteString("（スラッシュコマンドだけ）")
-		}
+		fmt.Fprintf(&s, "\n• %s：%s", b.Config.typed(cmd), cmd.Description)
 	}
-	if len(b.Config.AllowedChannels) > 0 && b.Config.MessagePrefix != "" {
+	if b.Config.prefixIsMention() {
+		fmt.Fprintf(&s, "\n• %s `help`：この一覧を出す", b.Config.MessagePrefix)
+	}
+	if !b.Config.SlashDisabled && len(b.Config.AllowedChannels) > 0 && b.Config.MessagePrefix != "" {
 		fmt.Fprintf(&s, "\nメッセージで打つときは、`/` の代わりに %s を先頭に付けます。", prefixLabel(b.Config.MessagePrefix))
 	}
 	return s.String()
+}
+
+func (b *Bot) replyOldStyle(ctx context.Context, r Replier, cmd Command) {
+	b.reply(ctx, r, fmt.Sprintf("それは古い書き方なので、何もしていません。%s と打ってください。", b.Config.typed(cmd)))
 }
 
 func (b *Bot) reply(ctx context.Context, r Replier, text string) {

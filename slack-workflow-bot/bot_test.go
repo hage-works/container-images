@@ -55,22 +55,24 @@ func TestParseConfigRejects(t *testing.T) {
 		t.Fatalf("正しい設定が誤りになった: %v", err)
 	}
 	cases := map[string]string{
-		"許す人がいない":      "namespace: v\nallowedUsers: []\n" + cmd,
-		"名前空間がない":      "allowedUsers: [U]\n" + cmd,
-		"合図がない":        head,
-		"スラッシュがない":     head + "commands: [{command: a, target: x, workflowTemplate: t}]\n",
-		"対象がない":        head + "commands: [{command: /a, workflowTemplate: t}]\n",
-		"テンプレートがない":    head + "commands: [{command: /a, target: x}]\n",
-		"オプションの形が違う":   head + "commands: [{command: /a, option: force, target: x, workflowTemplate: t}]\n",
-		"help は使い方に使う": head + "commands: [{command: /a, target: help, workflowTemplate: t}]\n",
-		"対象に空白":        head + "commands: [{command: /a, target: x y, workflowTemplate: t}]\n",
-		"重なり":          head + "commands: [{command: /a, target: x, workflowTemplate: t}, {command: /A, target: X, workflowTemplate: u}]\n",
-		"知らない項目":       head + cmd + "unknown: 1\n",
-		"印がスラッシュ":      head + cmd + "messagePrefix: /\n",
-		"印に空白":         head + cmd + "messagePrefix: \"! \"\n",
-		"メンションの形が違う":   head + cmd + "messagePrefix: \"<@U|bot>\"\n",
-		"待つ時間が読めない":    head + cmd + "waitTimeout: soon\n",
-		"待つ時間が長すぎる":    head + cmd + "waitTimeout: 30m\n",
+		"許す人がいない":          "namespace: v\nallowedUsers: []\n" + cmd,
+		"名前空間がない":          "allowedUsers: [U]\n" + cmd,
+		"合図がない":            head,
+		"スラッシュがない":         head + "commands: [{command: a, target: x, workflowTemplate: t}]\n",
+		"対象がない":            head + "commands: [{command: /a, workflowTemplate: t}]\n",
+		"テンプレートがない":        head + "commands: [{command: /a, target: x}]\n",
+		"オプションの形が違う":       head + "commands: [{command: /a, option: force, target: x, workflowTemplate: t}]\n",
+		"help は使い方に使う":     head + "commands: [{command: /a, target: help, workflowTemplate: t}]\n",
+		"対象に空白":            head + "commands: [{command: /a, target: x y, workflowTemplate: t}]\n",
+		"重なり":              head + "commands: [{command: /a, target: x, workflowTemplate: t}, {command: /A, target: X, workflowTemplate: u}]\n",
+		"知らない項目":           head + cmd + "unknown: 1\n",
+		"印がスラッシュ":          head + cmd + "messagePrefix: /\n",
+		"印に空白":             head + cmd + "messagePrefix: \"! \"\n",
+		"メンションの形が違う":       head + cmd + "messagePrefix: \"<@U|bot>\"\n",
+		"スラッシュもメッセージも使えない": head + cmd + "slashDisabled: true\n",
+		"合図の人が全体にいない":      head + "commands: [{command: /a, target: x, workflowTemplate: t, allowedUsers: [V]}]\n",
+		"待つ時間が読めない":        head + cmd + "waitTimeout: soon\n",
+		"待つ時間が長すぎる":        head + cmd + "waitTimeout: 30m\n",
 	}
 	for name, y := range cases {
 		if _, err := ParseConfig([]byte(y)); err == nil {
@@ -324,7 +326,8 @@ func TestMessageOutputs(t *testing.T) {
 
 func prefixedBot(t *testing.T, prefix string, sub Submitter) *Bot {
 	t.Helper()
-	y := strings.Replace(testConfig, "    description: web をすぐ止める\n", "    description: web をすぐ止める\n    slashOnly: true\n", 1)
+	y := strings.Replace(testConfig, "    description: web をすぐ止める\n", "    description: web をすぐ止める\n    allowedUsers: [U_OWNER]\n", 1)
+	y = strings.Replace(y, "allowedUsers: [U_OWNER]", "allowedUsers: [U_OWNER, U_AGENT]", 1)
 	c, err := ParseConfig([]byte("messagePrefix: \"" + prefix + "\"\n" + y))
 	if err != nil {
 		t.Fatal(err)
@@ -333,25 +336,28 @@ func prefixedBot(t *testing.T, prefix string, sub Submitter) *Bot {
 }
 
 func TestHandleMessagePrefix(t *testing.T) {
-	cases := []struct{ prefix, text, template string }{
-		{"!", "!start web", "start-web"},
-		{"!", "!start web\n*Sent using* Example", "start-web"}, // 後ろに足された送信元の行は読まない
-		{"!", "！ｓｔａｒｔ　ｗｅｂ", "start-web"},
-		{"!", "! start web", "start-web"},
-		{"!", "!/start web", "start-web"},
-		{"!", "start web", ""},
-		{"!", "/start web", ""},
-		{"!", "おはよう\n!start web", ""},
-		{"!", "!すごい", ""},
-		{"!", "!", ""},
-		{"<@U_BOT>", "<@U_BOT> start web\n*Sent using* Example", "start-web"},
-		{"<@U_BOT>", "<@U_BOT|bot> start web", "start-web"},
-		{"<@U_BOT>", "<@U_BOT>start web", "start-web"},
-		{"<@U_BOT>", "<@U_OTHER> start web", ""},
-		{"<@U_BOT>", "<@U_BOT2> start web", ""},
-		{"<@U_BOT>", "start web", ""},
-		{"<@U_BOT>", "見て <@U_BOT> start web", ""},
-		{"", "start web\n*Sent using* Example", "start-web"},
+	cases := []struct {
+		prefix, text, template string
+		old                    bool // 古い書き方として、新しい書き方を返す
+	}{
+		{"!", "!start web", "start-web", false},
+		{"!", "!start web\n*Sent using* Example", "start-web", false}, // 後ろに足された送信元の行は読まない
+		{"!", "！ｓｔａｒｔ　ｗｅｂ", "start-web", false},
+		{"!", "! start web", "start-web", false},
+		{"!", "!/start web", "start-web", false},
+		{"!", "start web", "", true},
+		{"!", "/start web", "", true},
+		{"!", "おはよう\n!start web", "", false},
+		{"!", "!すごい", "", false},
+		{"!", "!", "", false},
+		{"<@U_BOT>", "<@U_BOT> start web\n*Sent using* Example", "start-web", false},
+		{"<@U_BOT>", "<@U_BOT|bot> start web", "start-web", false},
+		{"<@U_BOT>", "<@U_BOT>start web", "start-web", false},
+		{"<@U_BOT>", "<@U_OTHER> start web", "", false},
+		{"<@U_BOT>", "<@U_BOT2> start web", "", false},
+		{"<@U_BOT>", "start web", "", true},
+		{"<@U_BOT>", "見て <@U_BOT> start web", "", false},
+		{"", "start web\n*Sent using* Example", "start-web", false},
 	}
 	for _, tc := range cases {
 		sub, r := &fakeSubmitter{result: Result{Phase: "Succeeded"}}, &fakeReplier{}
@@ -360,27 +366,72 @@ func TestHandleMessagePrefix(t *testing.T) {
 		if len(sub.submitted) > 0 {
 			got = sub.submitted[0].WorkflowTemplate
 		}
-		if got != tc.template || (tc.template == "" && len(r.texts) != 0) {
+		if hinted := len(r.texts) == 1 && strings.Contains(r.texts[0], "古い書き方"); got != tc.template || (tc.template == "" && len(r.texts) != 0 && !hinted) || hinted != tc.old {
 			t.Errorf("印 %q の %q: %q を期待したが %q（返事 %q）", tc.prefix, tc.text, tc.template, got, r.texts)
 		}
 	}
 }
 
-func TestHandleSlashOnly(t *testing.T) {
-	sub, r := &fakeSubmitter{result: Result{Phase: "Succeeded"}}, &fakeReplier{}
-	b := prefixedBot(t, "!", sub)
-	b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "!stop --force web"}, r)
-	if len(sub.submitted) != 0 || len(r.texts) != 1 || !strings.Contains(r.texts[0], "スラッシュコマンドで打ったときだけ") {
-		t.Fatalf("メッセージでは断るはず: %+v %q", sub.submitted, r.texts)
+// 古い書き方（スラッシュコマンドと、印のない文）では何も動かさず、新しい書き方を返す
+func TestHandleOldStyles(t *testing.T) {
+	const newForm = "<@U_BOT> `stop web` と打ってください"
+	cases := []struct {
+		name string
+		req  Request
+		want string // 空なら返事もしない
+	}{
+		{"スラッシュ", Request{Source: SourceSlash, User: "U_OWNER", Text: "/stop web"}, newForm},
+		{"スラッシュの --force", Request{Source: SourceSlash, User: "U_OWNER", Text: "/stop --force web"}, "`stop --force web` と打ってください"},
+		{"スラッシュの書き間違い", Request{Source: SourceSlash, User: "U_OWNER", Text: "/stop db"}, "スラッシュコマンドは、古い書き方"},
+		{"許していない人のスラッシュ", Request{Source: SourceSlash, User: "U_OTHER", Text: "/stop web"}, "受け付けていません"},
+		{"印のない文", Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "stop web"}, newForm},
+		{"印のない文と送信元の行", Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "stop web\n*Sent using* Example"}, newForm},
+		{"スラッシュを本文に書いた文", Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "/stop web"}, newForm},
+		{"許していない人の印のない文", Request{Source: SourceMessage, User: "U_OTHER", Channel: "C_BOT", Text: "stop web"}, ""},
+		{"許していないチャンネル", Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_ANY", Text: "stop web"}, ""},
+		{"合図の言葉で始まる会話", Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "stop web したい"}, ""},
+		{"合図の言葉だけ", Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "stop"}, ""},
 	}
-	b.Handle(context.Background(), Request{Source: SourceSlash, User: "U_OWNER", Text: "/stop --force web"}, r)
-	if len(sub.submitted) != 1 || sub.submitted[0].WorkflowTemplate != "stop-web-force" {
-		t.Fatalf("スラッシュコマンドでは出すはず: %+v", sub.submitted)
+	for _, tc := range cases {
+		sub, r := &fakeSubmitter{}, &fakeReplier{}
+		b := prefixedBot(t, "<@U_BOT>", sub)
+		b.Config.SlashDisabled = true
+		b.Handle(context.Background(), tc.req, r)
+		if len(sub.submitted) != 0 {
+			t.Errorf("%s: 動かした: %+v", tc.name, sub.submitted)
+		}
+		if tc.want == "" && len(r.texts) != 0 || tc.want != "" && (len(r.texts) != 1 || !strings.Contains(r.texts[0], tc.want)) {
+			t.Errorf("%s: %q を期待したが %q", tc.name, tc.want, r.texts)
+		}
 	}
-	r.texts = nil
-	b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "!stop"}, r)
-	if len(r.texts) != 1 || !strings.Contains(r.texts[0], "（スラッシュコマンドだけ）") || !strings.Contains(r.texts[0], "`!`") {
-		t.Fatalf("使い方に印と制限が出るはず: %q", r.texts)
+}
+
+func TestHandleHelpListsMentionForms(t *testing.T) {
+	r := &fakeReplier{}
+	b := prefixedBot(t, "<@U_BOT>", &fakeSubmitter{})
+	b.Config.SlashDisabled = true
+	b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "<@U_BOT> help"}, r)
+	want := "使える合図：\n• <@U_BOT> `start web`：web を動かす\n• <@U_BOT> `stop web`：web を止める\n• <@U_BOT> `stop --force web`：web をすぐ止める\n• <@U_BOT> `help`：この一覧を出す"
+	if len(r.texts) != 1 || r.texts[0] != want {
+		t.Fatalf("今の書き方だけの一覧のはず: %q", r.texts)
+	}
+}
+
+// 合図ごとの allowedUsers：全体では許した人でも、その合図は断る
+func TestHandleCommandAllowedUsers(t *testing.T) {
+	send := func(user, text string) (*fakeSubmitter, *fakeReplier) {
+		sub, r := &fakeSubmitter{result: Result{Phase: "Succeeded"}}, &fakeReplier{}
+		prefixedBot(t, "<@U_BOT>", sub).Handle(context.Background(), Request{Source: SourceMessage, User: user, Channel: "C_BOT", Text: text}, r)
+		return sub, r
+	}
+	if sub, r := send("U_AGENT", "<@U_BOT> stop --force web"); len(sub.submitted) != 0 || len(r.texts) != 1 || !strings.Contains(r.texts[0], "あなたのアカウントでは使えません") {
+		t.Errorf("U_AGENT の --force は断るはず: %+v %q", sub.submitted, r.texts)
+	}
+	if sub, _ := send("U_AGENT", "<@U_BOT> stop web"); len(sub.submitted) != 1 {
+		t.Errorf("U_AGENT の stop は動くはず: %+v", sub.submitted)
+	}
+	if sub, _ := send("U_OWNER", "<@U_BOT> stop --force web"); len(sub.submitted) != 1 || sub.submitted[0].WorkflowTemplate != "stop-web-force" {
+		t.Errorf("U_OWNER の --force は動くはず: %+v", sub.submitted)
 	}
 }
 
@@ -388,6 +439,8 @@ func TestHandleMentionAnswersUnknown(t *testing.T) {
 	for text, want := range map[string]string{
 		"<@U_BOT>":                            "使える合図",
 		"<@U_BOT> help\n*Sent using* Example": "使える合図",
+		"<@U_BOT> HELP":                       "使える合図",
+		"<@U_BOT> --help":                     "使える合図",
 		"<@U_BOT> strat web":                  "「strat web」という合図はありません",
 	} {
 		sub, r := &fakeSubmitter{}, &fakeReplier{}

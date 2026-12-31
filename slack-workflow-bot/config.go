@@ -20,6 +20,8 @@ type Config struct {
 	// MessagePrefix は、メッセージの合図の先頭に付ける印（例 "!"。「!restart web」）。bot へのメンション（"<@U…>"）も書ける。
 	// 空なら、印なしで表のコマンドから始まるメッセージを合図にする
 	MessagePrefix string `yaml:"messagePrefix"`
+	// SlashDisabled なら、スラッシュコマンドでは動かさず、メッセージでの打ち方を返す（messagePrefix と allowedChannels が要る）
+	SlashDisabled bool `yaml:"slashDisabled"`
 	// Namespace は Workflow を作る名前空間
 	Namespace string `yaml:"namespace"`
 	// WaitTimeout は Workflow が終わるのを待つ上限（例 "10m"）。空なら 10 分
@@ -38,11 +40,11 @@ type Command struct {
 	Target           string `yaml:"target"`
 	WorkflowTemplate string `yaml:"workflowTemplate"`
 	Description      string `yaml:"description"`
-	// SlashOnly なら、スラッシュコマンドだけで受け付ける（メッセージは、ほかのアプリが人の名前で投稿できるため）
-	SlashOnly bool `yaml:"slashOnly"`
+	// AllowedUsers は、この合図を打てる人を、全体の allowedUsers の中からさらに絞る。空なら絞らない
+	AllowedUsers []string `yaml:"allowedUsers"`
 }
 
-// String は打つときの形
+// String は、スラッシュコマンドで打つときの形
 func (c Command) String() string {
 	if c.Option == "" {
 		return c.Command + " " + c.Target
@@ -96,6 +98,9 @@ func ParseConfig(b []byte) (*Config, error) {
 	if c.waitTimeout >= responseURLLifetime {
 		return nil, fmt.Errorf("waitTimeout は %s より短くする（スラッシュコマンドに結果を返せる時間）: %s", responseURLLifetime, c.waitTimeout)
 	}
+	if c.SlashDisabled && (c.MessagePrefix == "" || len(c.AllowedChannels) == 0) {
+		return nil, fmt.Errorf("slashDisabled には messagePrefix と allowedChannels が要る（どの打ち方でも動かない設定は誤り）")
+	}
 	seen := map[string]bool{}
 	for _, cmd := range c.Commands {
 		if !strings.HasPrefix(cmd.Command, "/") || len(cmd.Command) < 2 {
@@ -106,6 +111,11 @@ func ParseConfig(b []byte) (*Config, error) {
 		}
 		if cmd.Option != "" && !strings.HasPrefix(cmd.Option, "--") {
 			return nil, fmt.Errorf("option は -- で始める: %q", cmd.Option)
+		}
+		for _, u := range cmd.AllowedUsers {
+			if !slices.Contains(c.AllowedUsers, u) {
+				return nil, fmt.Errorf("合図 %q の allowedUsers の %q が、全体の allowedUsers にない", cmd, u)
+			}
 		}
 		// 打たれた文と同じ読み方で読んで、自分に戻るかを確かめる（空白や、help などの紛らわしい名前を止める）
 		inv, ok := parse(cmd.String())
