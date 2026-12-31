@@ -68,6 +68,7 @@ func TestParseConfigRejects(t *testing.T) {
 		"知らない項目":       head + cmd + "unknown: 1\n",
 		"印がスラッシュ":      head + cmd + "messagePrefix: /\n",
 		"印に空白":         head + cmd + "messagePrefix: \"! \"\n",
+		"メンションの形が違う":   head + cmd + "messagePrefix: \"<@U|bot>\"\n",
 		"待つ時間が読めない":    head + cmd + "waitTimeout: soon\n",
 		"待つ時間が長すぎる":    head + cmd + "waitTimeout: 30m\n",
 	}
@@ -344,7 +345,12 @@ func TestHandleMessagePrefix(t *testing.T) {
 		{"!", "!すごい", ""},
 		{"!", "!", ""},
 		{"<@U_BOT>", "<@U_BOT> start web\n*Sent using* Example", "start-web"},
+		{"<@U_BOT>", "<@U_BOT|bot> start web", "start-web"},
+		{"<@U_BOT>", "<@U_BOT>start web", "start-web"},
 		{"<@U_BOT>", "<@U_OTHER> start web", ""},
+		{"<@U_BOT>", "<@U_BOT2> start web", ""},
+		{"<@U_BOT>", "start web", ""},
+		{"<@U_BOT>", "見て <@U_BOT> start web", ""},
 		{"", "start web\n*Sent using* Example", "start-web"},
 	}
 	for _, tc := range cases {
@@ -375,5 +381,24 @@ func TestHandleSlashOnly(t *testing.T) {
 	b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: "!stop"}, r)
 	if len(r.texts) != 1 || !strings.Contains(r.texts[0], "（スラッシュコマンドだけ）") || !strings.Contains(r.texts[0], "`!`") {
 		t.Fatalf("使い方に印と制限が出るはず: %q", r.texts)
+	}
+}
+
+func TestHandleMentionAnswersUnknown(t *testing.T) {
+	for text, want := range map[string]string{
+		"<@U_BOT>":                            "使える合図",
+		"<@U_BOT> help\n*Sent using* Example": "使える合図",
+		"<@U_BOT> strat web":                  "「strat web」という合図はありません",
+	} {
+		sub, r := &fakeSubmitter{}, &fakeReplier{}
+		b := prefixedBot(t, "<@U_BOT>", sub)
+		b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OWNER", Channel: "C_BOT", Text: text}, r)
+		if len(sub.submitted) != 0 || len(r.texts) != 1 || !strings.HasPrefix(r.texts[0], want) {
+			t.Errorf("%q: %q で始まる返事だけのはず: %+v %q", text, want, sub.submitted, r.texts)
+		}
+		b.Handle(context.Background(), Request{Source: SourceMessage, User: "U_OTHER", Channel: "C_BOT", Text: text}, r)
+		if len(r.texts) != 1 {
+			t.Errorf("%q: 許していない人には返事をしないはず: %q", text, r.texts)
+		}
 	}
 }

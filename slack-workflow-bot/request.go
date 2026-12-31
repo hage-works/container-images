@@ -43,9 +43,22 @@ func (c *Config) messageCommand(text string) (string, bool) {
 		}
 		return r
 	}, line)
+	if c.prefixIsMention() {
+		// Slack は「<@U…>」を「<@U…|表示名>」で渡すこともある
+		id := strings.TrimSuffix(c.MessagePrefix, ">")
+		rest, ok := strings.CutPrefix(line, id)
+		name, rest, closed := strings.Cut(rest, ">")
+		if !ok || !closed || (name != "" && !strings.HasPrefix(name, "|")) {
+			return "", false
+		}
+		return strings.TrimSpace(rest), true
+	}
 	rest, ok := strings.CutPrefix(line, c.MessagePrefix)
 	return strings.TrimSpace(rest), ok
 }
+
+// prefixIsMention は、メッセージの印が bot へのメンションかを返す
+func (c *Config) prefixIsMention() bool { return strings.HasPrefix(c.MessagePrefix, "<@") }
 
 // invocation は打たれた文を読み取ったもの
 type invocation struct {

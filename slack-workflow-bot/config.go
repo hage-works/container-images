@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -61,6 +62,8 @@ func LoadConfig(path string) (*Config, error) {
 // responseURLLifetime は、スラッシュコマンドの返事の URL（response_url）が使える時間。これより長く待つと結果を返せない
 const responseURLLifetime = 30 * time.Minute
 
+var mentionPattern = regexp.MustCompile(`^<@[A-Z0-9_]+>$`)
+
 // ParseConfig は YAML の設定を解釈して確かめる
 func ParseConfig(b []byte) (*Config, error) {
 	var c Config
@@ -75,6 +78,9 @@ func ParseConfig(b []byte) (*Config, error) {
 	}
 	if len(c.Commands) == 0 {
 		return nil, fmt.Errorf("commands が空")
+	}
+	if c.prefixIsMention() && !mentionPattern.MatchString(c.MessagePrefix) {
+		return nil, fmt.Errorf("messagePrefix のメンションは <@ユーザー ID> の形にする: %q", c.MessagePrefix)
 	}
 	if strings.HasPrefix(c.MessagePrefix, "/") || strings.ContainsAny(c.MessagePrefix, " \t\r\n") {
 		return nil, fmt.Errorf("messagePrefix は空白を含まず、/ で始めない: %q", c.MessagePrefix)

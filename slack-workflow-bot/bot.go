@@ -29,7 +29,9 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		}
 	}
 	inv, ok := parse(text)
-	if !b.Config.Knows(inv.command) {
+	// bot へのメンションで始まるメッセージは、bot あてと分かっているので、知らない合図にも使い方を返す
+	mentioned := req.Source == SourceMessage && b.Config.prefixIsMention()
+	if !b.Config.Knows(inv.command) && !mentioned {
 		return
 	}
 	if !b.Config.Authorized(req) {
@@ -39,7 +41,7 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		}
 		return
 	}
-	if ok && inv.help {
+	if (ok && inv.help && b.Config.Knows(inv.command)) || (mentioned && (text == "" || strings.EqualFold(text, "help"))) {
 		b.reply(ctx, r, b.help())
 		return
 	}
