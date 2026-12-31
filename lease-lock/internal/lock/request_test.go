@@ -13,7 +13,7 @@ const (
 )
 
 func (e *env) request() (Outcome, error) {
-	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 60*time.Second, 5*time.Second, 75*time.Second)
+	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 60*time.Second, 5*time.Second, 75*time.Second, 0)
 }
 
 func TestRequestReturnsAnswerOfItsOwnID(t *testing.T) {
@@ -44,6 +44,41 @@ func TestRequestWithoutAnswerRemovesTheRequest(t *testing.T) {
 	}
 	if v, ok := e.lease().Annotations[reqAn]; ok {
 		t.Fatalf("答えの無い頼みごとが残った: %q", v)
+	}
+}
+
+func (e *env) requestSilent() (Outcome, error) {
+	return e.r.Request(ctx, "example.com/", "stop", "id1", "normal", "stopping", 300*time.Second, 5*time.Second, 75*time.Second, 95*time.Second)
+}
+
+func TestRequestTellsAStoppedAgentEarly(t *testing.T) {
+	e := newEnv(t, lease("", t0, 0))
+	e.setAnnotation(an.AgentSeen, "last")
+	out, err := e.requestSilent()
+	if err != nil || out != (Outcome{OutcomeAgentSilent, "last"}) {
+		t.Fatalf("agent-silent でない: %+v %v", out, err)
+	}
+	if d := e.now.Sub(t0); d < 95*time.Second || d > 100*time.Second {
+		t.Fatalf("95 秒で見分けていない: %v", d)
+	}
+	if v, ok := e.lease().Annotations[reqAn]; ok {
+		t.Fatalf("頼みごとが残った: %q", v)
+	}
+}
+
+func TestRequestWaitsForARunningAgent(t *testing.T) {
+	// 30 秒おきに生存の印が変わっている間は、答えが遅くても上限まで待つ
+	e := newEnv(t, lease("", t0, 0))
+	e.onSleep = func(n int) {
+		if n%6 == 0 {
+			e.setAnnotation(an.AgentSeen, e.now.String())
+		}
+		if n == 40 {
+			e.setAnnotation(ansAn, "id1 busy")
+		}
+	}
+	if out, err := e.requestSilent(); err != nil || out.Code != "busy" || e.sleeps != 40 {
+		t.Fatalf("動いているエージェントの答えを待っていない: %+v %v（%d 回待った）", out, err, e.sleeps)
 	}
 }
 

@@ -26,6 +26,7 @@ const (
 	OutcomeHeld         = "held"          // ほかの持ち主がいて取らなかった（補足は持ち主）
 	OutcomeAlive        = "alive"         // エージェントの生存の印が変わった
 	OutcomeNoAnswer     = "no-answer"     // 上限まで答え（生存の印の変化）が無かった（補足は最後の生存の印）
+	OutcomeAgentSilent  = "agent-silent"  // 答えを待つ間、生存の印が決めた秒数変わらなかった（補足は最後の生存の印）
 	OutcomeStillRunning = "still-running" // 止まるはずの答えの後も、生存の印が変わり続けている
 )
 
@@ -61,8 +62,10 @@ func (r *Runner) update(ctx context.Context, change func(*coordinationv1.Lease) 
 
 // Request は、エージェントに頼みごとを書き、答えを待つ。
 //   - wait を過ぎても答えが無ければ、頼みごとを消して no-answer を返す（後で起きたエージェントに、古い頼みごとを残さない）。
+//   - silent が 0 より大きく、待つ間にエージェントの生存の印が silent の間変わらなければ、wait を待たずに頼みごとを消し、
+//     agent-silent を返す（止まっているエージェントを、答えの遅いエージェントと見分ける）。
 //   - 答えが confirm と同じなら、エージェントの生存の印が confirmFor の間変わらないことを確かめる。変わったら still-running を返す。
-func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm string, wait, interval, confirmFor time.Duration) (Outcome, error) {
+func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm string, wait, interval, confirmFor, silent time.Duration) (Outcome, error) {
 	reqKey, ansKey := requestKey(prefix, name), answerKey(prefix, name)
 	want := id + " " + mode
 	err := r.update(ctx, func(l *coordinationv1.Lease) *coordinationv1.Lease {
@@ -78,6 +81,8 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 	}
 	r.Logf("頼みごと %s（%s）を書いた。答えを待つ（上限 %d 秒）", name, mode, int(wait.Seconds()))
 	deadline := r.Now().Add(wait)
+	unanswered := OutcomeNoAnswer
+	var agent Unchanged
 	for {
 		if err := ctx.Err(); err != nil {
 			return Outcome{}, err
@@ -91,6 +96,10 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 				return r.confirmStopped(ctx, out, l.Annotations[r.Annotations.AgentSeen], interval, confirmFor)
 			}
 			return out, nil
+		} else if quiet := agent.Observe(l.Annotations[r.Annotations.AgentSeen], r.Now()); silent > 0 && quiet >= silent {
+			r.Logf("見張られる側の生存の印が %d 秒変わらない（止まっている）", int(quiet.Seconds()))
+			unanswered = OutcomeAgentSilent
+			break
 		}
 		if !r.Now().Before(deadline) {
 			break
@@ -123,7 +132,7 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 		return *late, nil
 	}
 	r.Logf("答えが無かった。頼みごとを消した")
-	return Outcome{OutcomeNoAnswer, last}, nil
+	return Outcome{unanswered, last}, nil
 }
 
 func answerOf(l *coordinationv1.Lease, key, id string) (Outcome, bool) {
