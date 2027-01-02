@@ -1,0 +1,142 @@
+# occupancy-gate（Windows の常駐、Rust）を、標準の Windows の実行機でビルドして単体テストを流し、
+# main への push では実行ファイルを OCI の成果物として GHCR（ghcr.io/<owner>/occupancy-gate）に置く。
+#   main への push（occupancy-gate/ の変更）：sha-<短いハッシュ> と main のタグで置く
+#   occupancy-gate/v<版> のタグ：<版> のタグでも置く
+#   pull request：ビルドとテストだけで置かない
+# 使う側は manifest の digest で指定する。実行ファイルの層の digest は実行ファイルの SHA-256 と同じで、
+# 取る側はそれを照らしてから入れ替える。digest は実行の概要（Summary）に出る。
+# 参照: https://oras.land/docs/how_to_guides/pushing_and_pulling （oras push でファイルを OCI の成果物として置く）
+name: occupancy-gate
+
+on:
+  push:
+    branches: [main]
+    tags: ["occupancy-gate/v*"]
+    paths:
+      - "occupancy-gate/**"
+      - ".github/workflows/occupancy-gate.yml"
+  pull_request:
+    paths:
+      - "occupancy-gate/**"
+      - ".github/workflows/occupancy-gate.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: occupancy-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/occupancy-gate
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: occupancy-gate
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust の道具を入れる
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - name: rustc の版を鍵にする
+        id: rustc
+        run: '"version=$(rustc -V)" >> $env:GITHUB_OUTPUT'
+      - name: 依存する部品のビルド結果を戻す・残す
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            occupancy-gate/target/
+          key: ${{ runner.os }}-occupancy-gate-${{ steps.rustc.outputs.version }}-${{ hashFiles('occupancy-gate/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-occupancy-gate-${{ steps.rustc.outputs.version }}-
+      - name: 書き方（cargo fmt）
+        run: cargo fmt --check
+      - name: 静的な確かめ（cargo clippy）
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: 単体テスト（cargo test）
+        run: cargo test --locked
+      - name: 実行ファイルを作る（テストした同じ回の、同じソース）
+        run: cargo build --release --locked
+      - name: 実行ファイルの SHA-256 を出す
+        run: |
+          $h = (Get-FileHash -Algorithm SHA256 target/release/occupancy-gate.exe).Hash.ToLowerInvariant()
+          "sha256:$h" | Out-File -Encoding ascii target/release/occupancy-gate.exe.sha256
+          "実行ファイルの SHA-256: sha256:$h" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: occupancy-gate
+          path: |
+            occupancy-gate/target/release/occupancy-gate.exe
+            occupancy-gate/target/release/occupancy-gate.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: occupancy-gate
+          path: out
+      - uses: oras-project/setup-oras@v2
+      - name: GHCR にログインする
+        run: echo "${TOKEN}" | oras login ghcr.io -u "${ACTOR}" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+      - name: タグを決める
+        id: tags
+        run: |
+          tags="sha-${GITHUB_SHA::7}"
+          case "${GITHUB_REF}" in
+            refs/heads/main) tags="${tags},main" ;;
+            refs/tags/occupancy-gate/v*) tags="${tags},${GITHUB_REF#refs/tags/occupancy-gate/v}" ;;
+          esac
+          echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
+      - name: 置く
+        id: push
+        working-directory: out
+        run: |
+          oras push "${IMAGE}:${TAGS}" \
+            --artifact-type application/vnd.occupancy-gate.windows-amd64 \
+            --annotation "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --format json \
+            occupancy-gate.exe:application/vnd.microsoft.portable-executable | jq -r .digest > "${RUNNER_TEMP}/digest"
+          echo "digest=$(cat "${RUNNER_TEMP}/digest")" >> "${GITHUB_OUTPUT}"
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+      - name: 層の digest が実行ファイルの SHA-256 と同じか確かめる
+        run: |
+          want="$(cat out/occupancy-gate.exe.sha256 | tr -d '\r\n')"
+          got="$(oras manifest fetch "${IMAGE}@${DIGEST}" | jq -r '.layers[0].digest')"
+          [ "${want}" = "${got}" ] || { echo "::error::層の digest（${got}）が実行ファイルの SHA-256（${want}）と違う"; exit 1; }
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+      - name: 出どころの証明（attestation）を付ける
+        uses: actions/attest@v4
+        with:
+          subject-path: out/occupancy-gate.exe
+      - name: digest を表示する（使う側はこの digest で指定する）
+        run: |
+          {
+            echo "${IMAGE}@${DIGEST}"
+            echo "実行ファイルの SHA-256: $(cat out/occupancy-gate.exe.sha256 | tr -d '\r\n')"
+          } >> "${GITHUB_STEP_SUMMARY}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
