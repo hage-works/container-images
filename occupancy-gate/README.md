@@ -54,6 +54,8 @@ occupancy-gate.exe --notice-test 10
 occupancy-gate.exe --dir C:\ProgramData\occupancy-gate --check-poll
 # 確かめの窓・フック・電源・時計の部分だけを、クラスタに触らずに 5 秒流す
 occupancy-gate.exe --check-local 5
+# 同じく流し、3 秒で F24 を 1 回送って、人の操作として外れる（stop=person）ことを確かめる
+occupancy-gate.exe --check-local 20 --press-key-after 3
 ```
 
 ### 頼まれた 1 回だけの確かめ（`--check-poll`）
