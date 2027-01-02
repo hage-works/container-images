@@ -43,6 +43,11 @@ func NewNames(prefix string) Names {
 // StayValue は、要求の「終わっても眠らせない」の注記（名前は使う側が引数で渡す）の値。
 const StayValue = "stay"
 
+// LingerValue は、同じ注記の「終わってからしばらく眠らせない」の値。しばらくの長さは [Observed.Linger]。
+// 続けて使う見込みの使い手（例：会話の合間にモデルを何度も呼ぶ）が、呼ぶたびに機械を起こし直さないためのもの。
+// 眠らせないだけで、待っている次の要求はいつもどおり受け取られる。
+const LingerValue = "linger"
+
 // AwakeWithin は、生存の印がこの長さのうちに書かれていれば起きているとみなす長さ。
 // 常駐が 30 秒おきに書くとして、3 回ぶん。
 const AwakeWithin = 90 * time.Second
@@ -98,6 +103,8 @@ type Observed struct {
 	Paused bool
 	// LastWakeAt は、係が最後に起こした時刻（起こしていなければ零値）。
 	LastWakeAt time.Time
+	// Linger は、最後に終わった占有の注記が [LingerValue] のとき、終わってから眠らせる頼みを出すまでの長さ（使う側の設定）。
+	Linger time.Duration
 }
 
 // Plan は、係が 1 回にすること。
@@ -171,7 +178,7 @@ func Decide(o Observed, n Names) Plan {
 	// 受け取り中も待ちも無く、起きていて、最後に終わった占有がまだ頼みを出していなければ、眠らせる頼みを出す。
 	// 待ちがあれば出さない：前の占有が終わってから次が受け取られるまでの間に頼むと、常駐が次の占有の前に眠る。
 	if len(inFlight) == 0 && !queued && awake && !recovering {
-		if last, ok := lastEnded(o.Messages); ok && last.OnEnd != StayValue && !answeredOrAsked(o.Lease, n, last.UID) {
+		if last, ok := lastEnded(o.Messages); ok && last.OnEnd != StayValue && !lingering(last, o) && !answeredOrAsked(o.Lease, n, last.UID) {
 			v := last.UID + " normal"
 			setIfDifferent(&p, o.Lease, n.SleepRequest, &v)
 		}
@@ -186,6 +193,11 @@ func Decide(o Observed, n Names) Plan {
 	}
 
 	return p
+}
+
+// lingering は、最後に終わった占有が linger で、終わってから Linger の長さがまだたっていないか。
+func lingering(last Message, o Observed) bool {
+	return last.OnEnd == LingerValue && o.Now.Sub(last.EndedAt) < o.Linger
 }
 
 // occupancyValue は、写しの注記の値（ASCII の JSON、256 文字まで）を作る。

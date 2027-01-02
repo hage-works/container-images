@@ -30,8 +30,11 @@ type Config struct {
 	LeaseNamespace, LeaseName string
 	// Names は、Lease の注記の名前。
 	Names Names
-	// StayAnnotation は、要求の「終わっても眠らせない」の注記の名前（値が [StayValue] なら眠らせる頼みを出さない）。
+	// StayAnnotation は、要求の「終わっても眠らせない」の注記の名前（値が [StayValue] なら眠らせる頼みを出さず、
+	// [LingerValue] なら Linger の長さだけ遅らせる）。
 	StayAnnotation string
+	// Linger は、注記が [LingerValue] の占有が終わってから、眠らせる頼みを出すまでの長さ。
+	Linger time.Duration
 	// WakeLabel は、起こすために作った Workflow に付けるラベルの名前（値はグループ ID）。最後に起こした時刻を、これで読む。
 	WakeLabel string
 	// WakeTemplateNamespace・WakeTemplateName は、起こすときに名指しする Argo Workflows の WorkflowTemplate。
@@ -145,7 +148,7 @@ func Round(ctx context.Context, cl Clients, c Config) (Result, error) {
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	r.Plan = Decide(Observed{Now: now, Messages: msgs, Lease: annotations, Paused: paused, LastWakeAt: lastWake}, c.Names)
+	r.Plan = Decide(Observed{Now: now, Messages: msgs, Lease: annotations, Paused: paused, LastWakeAt: lastWake, Linger: c.Linger}, c.Names)
 
 	if len(r.Plan.Annotations) > 0 {
 		patch := map[string]any{"metadata": map[string]any{
