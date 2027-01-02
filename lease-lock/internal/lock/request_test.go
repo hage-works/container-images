@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -223,5 +225,71 @@ func TestSayings(t *testing.T) {
 	}
 	if got := s.Text(Outcome{"other", "y"}); got != "other y" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// 答える側が頼みごとの Lease に書けないとき：答えを別の Lease から読み、途中の知らせ（started）では終わらず、
+// 終わりの答えを読んだら、頼む側が頼みごとを消す。
+func TestRequestReadsTheAnswerFromAnotherLease(t *testing.T) {
+	e := newEnv(t, lease("", t0, 0))
+	other := lease("", t0, 0)
+	other.Name = "answers"
+	if _, err := e.cs.CoordinationV1().Leases("ns").Create(ctx, other, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	setOther := func(v string) {
+		l, _ := e.cs.CoordinationV1().Leases("ns").Get(ctx, "answers", metav1.GetOptions{})
+		if l.Annotations == nil {
+			l.Annotations = map[string]string{}
+		}
+		l.Annotations["example.com/check-answer"] = v
+		if _, err := e.cs.CoordinationV1().Leases("ns").Update(ctx, l, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.r.AnswerLease = "answers"
+	e.r.FinalAnswers = []string{"passed", "failed"}
+	e.onSleep = func(n int) {
+		switch n {
+		case 1:
+			setOther("id1 started")
+		case 3:
+			setOther("id1 passed covered=true")
+		}
+	}
+	out, err := e.r.Request(ctx, "example.com/", "check", "id1", "h,t,d", "", 60*time.Second, 5*time.Second, 0, 0, nil)
+	if err != nil || out != (Outcome{"passed", "covered=true"}) || e.sleeps != 3 {
+		t.Fatalf("別の Lease の終わりの答えを返していない: %+v %v（%d 回待った）", out, err, e.sleeps)
+	}
+	if v, ok := e.lease().Annotations["example.com/check-request"]; ok {
+		t.Fatalf("答えの後も頼みごとが残った: %q", v)
+	}
+}
+
+// 別の Lease に途中の知らせしか無いまま上限を過ぎたら、頼みごとを消して no-answer を返す。
+func TestRequestWithAnswerLeaseIgnoresNonFinalAnswers(t *testing.T) {
+	e := newEnv(t, lease("", t0, 0))
+	other := lease("", t0, 0)
+	other.Name = "answers"
+	other.Annotations = map[string]string{"example.com/check-answer": "id1 started"}
+	if _, err := e.cs.CoordinationV1().Leases("ns").Create(ctx, other, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e.r.AnswerLease = "answers"
+	e.r.FinalAnswers = []string{"passed", "failed"}
+	out, err := e.r.Request(ctx, "example.com/", "check", "id1", "h,t,d", "", 30*time.Second, 5*time.Second, 0, 0, nil)
+	if err != nil || out.Code != OutcomeNoAnswer {
+		t.Fatalf("no-answer でない: %+v %v", out, err)
+	}
+	if v, ok := e.lease().Annotations["example.com/check-request"]; ok {
+		t.Fatalf("答えの無い頼みごとが残った: %q", v)
+	}
+}
+
+func TestWithDeadlinePutsTheTimeInTheMode(t *testing.T) {
+	now := time.Date(2027, 1, 2, 10, 0, 0, 500_000_000, time.FixedZone("JST", 9*3600))
+	got := WithDeadline("agent-check/x,{deadline},sha256:ab", now, 540*time.Second)
+	if got != "agent-check/x,2027-01-02T01:09:00Z,sha256:ab" {
+		t.Fatalf("期限の置き換えが違う: %q", got)
 	}
 }

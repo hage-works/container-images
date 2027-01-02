@@ -31,6 +31,11 @@ type Runner struct {
 	Now         func() time.Time  // 単調な時計を含む今の時刻（time.Now）
 	Sleep       func(time.Duration)
 	Logf        func(format string, args ...any)
+	// AnswerLease が空でなければ、request の答えを、同じ名前空間のこの名前の Lease から読む
+	// （答える側が、頼みごとを書く Lease に書けないとき。頼みごとは消さないので、頼む側が消す）
+	AnswerLease string
+	// FinalAnswers が空でなければ、request はこの言葉の答えだけを終わりとして扱い、ほかの言葉（途中の知らせ）は待ち続ける
+	FinalAnswers []string
 }
 
 func (r *Runner) get(ctx context.Context) (*coordinationv1.Lease, error) {

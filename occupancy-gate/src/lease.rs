@@ -72,6 +72,14 @@ impl Names {
     pub fn last_used(&self) -> String {
         self.key("last-used")
     }
+    /// 確かめの頼み（本物の Lease に、確かめる側が書く。src/check.rs）。
+    pub fn agent_check_request(&self) -> String {
+        self.key("agent-check-request")
+    }
+    /// 確かめの答え（自分の Lease に書く。src/check.rs）。
+    pub fn agent_check_answer(&self) -> String {
+        self.key("agent-check-answer")
+    }
 }
 
 /// 注記 occupancy の値（資源の係が書く）。

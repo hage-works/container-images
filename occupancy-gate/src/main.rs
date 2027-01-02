@@ -7,6 +7,15 @@
 //! - `--once`：1 回だけ読んで判定と、機械の上で集めた値（起動の番号・前回の終わり方・ディスプレイ・入力）を表示する。何も書かず、眠らせない。
 //! - `--notice-test <秒>`：案内の窓とフックを <秒> だけ出して外し、全部のディスプレイを覆ったかとフックを入れた回数を表示する。
 //!   クラスタには触らない（ほかの常駐と並べて、機械の上で窓とフックを確かめるため）。
+//! - `--check-poll`：確かめの頼み（src/check.rs）を 1 度だけ読み、頼みが無ければ何もせずに終わる。頼みがあり、始める条件を
+//!   全部満たしたときだけ、窓とフックを期限つきで出し、電源の要求を持ち、時計を確かめて、答えを自分の Lease に書いて終わる。
+//!   眠らせる処理は呼ばない。終了コードは、0：終わった（何もしなかった回を含む）、3：頼まれた版に入れ替えてほしい（標準出力に
+//!   「update <digest>」）、2：読めない・書けない。
+//! - `--check-local <秒>`：クラスタに触らず、確かめの窓・フック・電源・時計の部分だけを <秒> 流して表示する（実行機の確かめ用）。
+
+// 窓を持たない作り（GUI のサブシステム）にする。1 分おきのタスクから動かしても、黒い窓が出ない。
+// 端末から流したときは、親の端末につないで表示する（src/win/console.rs）。
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
@@ -16,15 +25,23 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    occupancy_gate::win::console::attach_parent();
     let mut dir = std::path::PathBuf::from(r"C:\ProgramData\occupancy-gate");
     let mut once = false;
     let mut notice_test: Option<u64> = None;
+    let mut check_poll = false;
+    let mut check_local: Option<u64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--once" => once = true,
             "--notice-test" => match args.next().and_then(|v| v.parse().ok()) {
                 Some(secs) => notice_test = Some(secs),
+                None => return std::process::ExitCode::from(2),
+            },
+            "--check-poll" => check_poll = true,
+            "--check-local" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(secs) => check_local = Some(secs),
                 None => return std::process::ExitCode::from(2),
             },
             "--dir" => match args.next() {
@@ -40,6 +57,9 @@ fn main() -> std::process::ExitCode {
     if let Some(secs) = notice_test {
         return agent::notice_test(secs);
     }
+    if let Some(secs) = check_local {
+        return checker::local(secs);
+    }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -50,6 +70,15 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if check_poll {
+        return match rt.block_on(checker::poll(dir)) {
+            Ok(code) => std::process::ExitCode::from(code),
+            Err(e) => {
+                eprintln!("確かめを読めない・書けない：{e}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     match rt.block_on(agent::run(dir, once)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -468,6 +497,317 @@ mod agent {
             state.stage = "待つ".into();
             let _ = local::write_json(&paths.state(), &state);
             tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+/// 頼まれた 1 回だけの確かめ（src/check.rs の判断を、OS とクラスタにつなぐ）。
+#[cfg(windows)]
+mod checker {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use occupancy_gate::check::{self, Admit, Answer, Facts, Stop, Word};
+    use occupancy_gate::clock::{ClusterTime, Millis};
+    use occupancy_gate::cluster::Cluster;
+    use occupancy_gate::lease::{self, Names};
+    use occupancy_gate::local::{self, Paths, Settings};
+    use occupancy_gate::timefmt;
+    use occupancy_gate::win::{display, input, notice, power, time};
+
+    const TEXT: &str = "occupancy-gate の確かめの窓です（長くても 20 秒で消えます）。\nキーボードかマウスに触ると、すぐに消えます。";
+    /// 確かめの間、本物の Lease を読み直す間隔。
+    const REREAD_EVERY: Millis = Millis::seconds(5);
+
+    /// 窓・フック・電源・時計を確かめた結果。
+    struct Outcome {
+        stop: Stop,
+        covered: bool,
+        hooked: bool,
+        removed: bool,
+        power: bool,
+        clock: bool,
+    }
+
+    impl Outcome {
+        fn all_ok(&self) -> bool {
+            self.covered && self.hooked && self.removed && self.power && self.clock
+        }
+        fn detail(&self) -> String {
+            format!(
+                "stop={} covered={} hook={} removed={} power={} clock={}",
+                self.stop.as_str(),
+                self.covered,
+                self.hooked,
+                self.removed,
+                self.power,
+                self.clock
+            )
+        }
+    }
+
+    /// 窓とフックを出し、電源の要求を持っている間。`end` で全部を外す。眠らせる処理は呼ばない。
+    struct Session {
+        pid: u32,
+        start_awake: u64,
+        start_tick: u64,
+        keys0: u32,
+        pads0: [Option<u32>; 4],
+        stay: Option<power::StayAwake>,
+        power: bool,
+        ui: notice::Notice,
+        covered: bool,
+        hooked: bool,
+    }
+
+    impl Session {
+        async fn begin() -> Session {
+            let pid = std::process::id();
+            let start_awake = time::awake_now().0;
+            let start_tick = time::tick_now().0;
+            let keys0 = notice::Notice::keys_seen();
+            let pads0 = input::controller_packets();
+            let mut stay = power::StayAwake::new("occupancy-gate：確かめの間は眠らない").ok();
+            let power = stay.as_mut().is_some_and(|s| s.want(true).is_ok());
+            // 画面のスレッドは、立てた直後に窓を出してフックを入れる（閉めた状態から始まる）
+            let ui = notice::Notice::start(TEXT);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let covered = display::covers_all(pid);
+            let hooked = notice::Notice::hook_installs() > 0;
+            Session {
+                pid,
+                start_awake,
+                start_tick,
+                keys0,
+                pads0,
+                stay,
+                power,
+                ui,
+                covered,
+                hooked,
+            }
+        }
+
+        /// 始めてからの長さ（進まない時計）。
+        fn elapsed(&self) -> Millis {
+            Millis((time::awake_now().0 - self.start_awake) as i64)
+        }
+
+        /// 始めた後に、人の操作があったか（キーはフックが落としたものも数える）。
+        fn person(&self) -> bool {
+            notice::Notice::keys_seen() != self.keys0
+                || (input::keyboard_mouse_idle_ms() as i64) < self.elapsed().0 - 500
+                || input::controller_packets() != self.pads0
+        }
+
+        async fn end(mut self, stop: Stop) -> Outcome {
+            self.ui.send(notice::Command::Open {
+                corner: None,
+                leave: false,
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let removed = display::topmost_windows_of(self.pid).is_empty();
+            drop(self.ui);
+            let power = self.power && self.stay.as_mut().is_some_and(|s| s.want(false).is_ok());
+            drop(self.stay);
+            // 眠っていなければ、眠っている間も進む時計と進まない時計の進みの差は小さい
+            let awake_ms = time::awake_now().0 - self.start_awake;
+            let tick_ms = time::tick_now().0.saturating_sub(self.start_tick);
+            let clock = awake_ms > 0 && tick_ms.abs_diff(awake_ms) < 2_000;
+            Outcome {
+                stop,
+                covered: self.covered,
+                hooked: self.hooked,
+                removed,
+                power,
+                clock,
+            }
+        }
+    }
+
+    /// クラスタに触らずに <秒> だけ流す（実行機の確かめ用）。
+    pub fn local(secs: u64) -> std::process::ExitCode {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(_) => return std::process::ExitCode::from(2),
+        };
+        let until = Millis::seconds(secs as i64);
+        let o = rt.block_on(async {
+            let s = Session::begin().await;
+            let stop = loop {
+                if s.person() {
+                    break Stop::Person;
+                }
+                if s.elapsed() >= until {
+                    break Stop::Done;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            };
+            s.end(stop).await
+        });
+        println!("{}", o.detail());
+        if o.all_ok() && o.stop == Stop::Done {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::from(1)
+        }
+    }
+
+    fn cluster_time(date: Option<&str>) -> Result<ClusterTime, String> {
+        date.and_then(timefmt::parse_http_date)
+            .ok_or_else(|| "API の応答に時刻（Date）が無い".into())
+    }
+
+    fn own_digest(dir: &Path) -> Option<String> {
+        std::fs::read_to_string(dir.join("occupancy-gate.digest"))
+            .ok()
+            .map(|s| s.trim().to_string())
+    }
+
+    /// 置き場所の Update-OccupancyGate.ps1 を、窓を出さずに立てる（入れ替えは、取る・照らす・前の版を残すまでそのスクリプトがする）。
+    /// スクリプトが無ければ何もしない（答え update を見た確かめる側が、入れ替わらないことを知る）。
+    fn spawn_update(dir: &Path, image: &str, digest: &str) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = dir.join("Update-OccupancyGate.ps1");
+        if !script.exists() {
+            eprintln!("入れ替えの手順 {} が無い", script.display());
+            return;
+        }
+        let spawned = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script)
+            .arg("-Dir")
+            .arg(dir)
+            .args(["-Image", image, "-Digest", digest, "-WaitPid"])
+            .arg(std::process::id().to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        if let Err(e) = spawned {
+            eprintln!("入れ替えの手順を立てられない：{e}");
+        }
+    }
+
+    async fn answer(cluster: &Cluster, names: &Names, a: &Answer) -> Result<(), String> {
+        let mut f = cluster.read().await?;
+        lease::apply_changes(
+            &mut f.lease,
+            &[(names.agent_check_answer().into(), Some(a.annotation()))],
+        );
+        cluster
+            .write(&f.lease)
+            .await
+            .map_err(|e| format!("答えを書けない：{e:?}"))
+    }
+
+    pub async fn poll(dir: PathBuf) -> Result<u8, String> {
+        let paths = Paths::new(dir.clone());
+        let settings: Settings = local::read_json(&paths.config())
+            .ok_or("設定のファイルが読めない（occupancy-gate.json）")?;
+        let Some(cs) = settings.check.clone() else {
+            return Ok(0);
+        };
+        let names = Names::new(&settings.annotation_prefix);
+        let real = Cluster::new(&settings.cluster, cs.real_lease.clone()).await?;
+        let rf = real.read().await?;
+        let Some(raw) = rf.annotations.get(&names.agent_check_request()).cloned() else {
+            return Ok(0);
+        };
+        let parsed = check::parse_request(&raw);
+        let now = cluster_time(rf.date.as_deref())?;
+        let mine = Cluster::new(&settings.cluster, settings.lease.clone()).await?;
+        let mf = mine.read().await?;
+        let prev = mf
+            .annotations
+            .get(&names.agent_check_answer())
+            .and_then(|v| Answer::parse(v));
+        let pads0 = input::controller_packets();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let pads_changed = input::controller_packets() != pads0;
+        let real_lease = check::real_lease_of(&rf.lease);
+        let same_version = match (&parsed, own_digest(&dir)) {
+            (Ok(r), Some(d)) => r.digest == d,
+            _ => false,
+        };
+        let facts = Facts {
+            now,
+            request: Some(parsed.as_ref().map_err(|e| *e)),
+            answer: prev.as_ref(),
+            real: &real_lease,
+            idle_ms: input::keyboard_mouse_idle_ms(),
+            pads_changed,
+            same_version,
+        };
+        let id = parsed
+            .as_ref()
+            .map(|r| r.id.clone())
+            .unwrap_or_else(|_| "-".into());
+        match check::admit(&facts) {
+            Admit::NoRequest | Admit::Handled => Ok(0),
+            Admit::Refuse(why) => {
+                answer(&mine, &names, &Answer::new(&id, Word::Refused, why)).await?;
+                Ok(0)
+            }
+            Admit::Update => {
+                let r = parsed.map_err(|e| e.to_string())?;
+                answer(&mine, &names, &Answer::new(&id, Word::Update, &r.digest)).await?;
+                println!("update {}", r.digest);
+                spawn_update(&dir, &cs.image, &r.digest);
+                Ok(3)
+            }
+            Admit::Run { until } => {
+                let r = parsed.map_err(|e| e.to_string())?;
+                // 始める前に書く。書けなければ始めない（途中で落ちても、同じ頼みで二度と始めないため）
+                answer(&mine, &names, &Answer::new(&id, Word::Started, "")).await?;
+                let s = Session::begin().await;
+                let mut last_read = Millis(0);
+                let mut holder_ok = true;
+                let stop = loop {
+                    let elapsed = s.elapsed();
+                    if elapsed.0 - last_read.0 >= REREAD_EVERY.0 {
+                        last_read = elapsed;
+                        // 本物の Lease の持ち主が確かめのままで、頼みが同じときだけ続ける。読めなければ止める
+                        holder_ok = match real.read().await {
+                            Ok(f) => match cluster_time(f.date.as_deref()) {
+                                Ok(t) => {
+                                    check::real_lease_of(&f.lease).held_by(&r.holder, t)
+                                        && f.annotations.get(&names.agent_check_request())
+                                            == Some(&raw)
+                                }
+                                Err(_) => false,
+                            },
+                            Err(_) => false,
+                        };
+                    }
+                    if let Some(stop) = check::keep_going(
+                        now + s.elapsed(),
+                        until,
+                        r.deadline,
+                        holder_ok,
+                        s.person(),
+                    ) {
+                        break stop;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                };
+                let outcome = s.end(stop).await;
+                let word = match outcome.stop {
+                    Stop::Done if outcome.all_ok() => Word::Passed,
+                    Stop::Done => Word::Failed,
+                    _ => Word::Stopped,
+                };
+                answer(&mine, &names, &Answer::new(&id, word, &outcome.detail())).await?;
+                Ok(0)
+            }
         }
     }
 }
