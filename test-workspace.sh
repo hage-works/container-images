@@ -27,6 +27,8 @@ mkdir "${work}/host"
 ssh-keygen -q -t ed25519 -N '' -C '' -f "${work}/host/ssh_host_ed25519_key"
 ssh-keygen -q -t ed25519 -N '' -C '' -f "${work}/user"
 chmod 755 "${work}" "${work}/host"
+# Kubernetes の Secret と同じく、持ち主を root にする（違うと sshd が公開鍵を断る）
+sudo chown root:root "${work}/user.pub" "${work}/host/ssh_host_ed25519_key"
 started="$(date +%s)"
 docker run --detach --name "${name}" --security-opt no-new-privileges --memory 4g \
   --env UNAME=mdc --env GNAME=mdc --env MDC_REPO_ROOT=workspace --env MDC_SSHD_PORT=2222 --env PROCESS_COMPOSE_PORT=8079 \
