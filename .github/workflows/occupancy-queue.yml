@@ -1,0 +1,171 @@
+# occupancy-queue（占有のキューの順番係と入口の道具、仮の名前）のイメージを amd64 と arm64 で作り、GHCR（ghcr.io/<owner>/occupancy-queue）に置く。
+#   main への push（occupancy-queue/ の変更）：sha-<短いハッシュ> と main のタグで置く
+#   occupancy-queue/v<版> のタグ：<版> のタグでも置く
+#   pull request：作るだけで置かない
+# 参照: https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images
+#       https://docs.docker.com/build/ci/github-actions/multi-platform/
+name: occupancy-queue
+
+on:
+  push:
+    branches: [main]
+    tags: ["occupancy-queue/v*"]
+    paths:
+      - "occupancy-queue/**"
+      - ".github/workflows/occupancy-queue.yml"
+  pull_request:
+    paths:
+      - "occupancy-queue/**"
+      - ".github/workflows/occupancy-queue.yml"
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/${{ github.repository_owner }}/occupancy-queue
+
+jobs:
+  # 本物の API サーバー（setup-envtest の etcd と kube-apiserver）で、CRD・順番係・入口の道具・名乗りの縛りを確かめる
+  api:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust を入れる（イメージを作る段と同じ版）
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt && rustup default 1.100.1
+      - name: 順番係と道具を作り、書式・静的解析・単体テストを流す
+        working-directory: occupancy-queue
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked
+      # setup-envtest（API サーバーの道具を取る道具）を入れるためだけに使う
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: API サーバーの道具を取る（setup-envtest）
+        run: |
+          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3
+          echo "ENVTEST_BIN=$("$(go env GOPATH)/bin/setup-envtest" use 1.38.0 -p path)" >> "${GITHUB_ENV}"
+      - name: 本物の API サーバーで確かめる
+        run: occupancy-queue/tests/api.sh "${ENVTEST_BIN}"
+
+  # 機械の種類ごとに、その種類の実行機で作る（QEMU で arm64 の Rust を作ると 1 時間を超えるため）。
+  # 公開のリポジトリでは標準の実行機（ubuntu-24.04 と ubuntu-24.04-arm）は無料（下の参照）。
+  # main への push では、種類ごとのイメージを名前のタグなしで digest だけで置き、merge のジョブが 1 つの索引にまとめてタグを付ける。
+  # 参照: https://docs.github.com/en/actions/reference/runners/github-hosted-runners （「Use of the standard GitHub-hosted runners is free and unlimited on public repositories.」）
+  #       https://github.blog/changelog/2025-08-07-arm64-hosted-runners-for-public-repositories-are-now-generally-available/
+  #       https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/
+  build:
+    needs: api
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: GHCR にログインする（pull request では置かないのでログインしない）
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: ラベルを決める
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: 作って、digest だけで置く
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: occupancy-queue
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+
+      - name: digest を次のジョブへ渡す
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: タグを決める
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=sha
+            type=match,pattern=occupancy-queue/v(.*),group=1
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: 種類ごとのイメージを 1 つの索引にまとめ、タグを付ける
+        id: index
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "${METADATA}") \
+            $(printf "${IMAGE}@sha256:%s " *)
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+        env:
+          METADATA: ${{ steps.meta.outputs.json }}
+          VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: 出どころの証明（attestation）を付ける
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+      - name: digest を表示する（使う側はこの digest で指定する）
+        run: echo "${IMAGE}@${DIGEST}" >> "${GITHUB_STEP_SUMMARY}"
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}

@@ -1,0 +1,178 @@
+# 占有の要求。spec は占有者が書き、status は順番係だけが書く（status のサブリソース）。
+# API グループは仮の値（src/names.rs と同じ）。名前が決まったら両方を変える。
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: occupancies.occupancy.example.invalid
+spec:
+  group: occupancy.example.invalid
+  scope: Namespaced
+  names:
+    kind: Occupancy
+    listKind: OccupancyList
+    plural: occupancies
+    singular: occupancy
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: OCCUPANCY.STATE, type: string, jsonPath: .status.state}
+        - {name: OCCUPANCY.PURPOSE, type: string, jsonPath: .spec.purpose.kind}
+        - {name: MESSAGE.GROUP_ID, type: string, jsonPath: .spec.messageGroupId}
+        - {name: MESSAGE.PRIORITY, type: integer, jsonPath: .spec.priority}
+        - {name: MESSAGE.ORDER_AT, type: string, jsonPath: .status.orderAt}
+        - {name: HOLDER.CLASS, type: string, jsonPath: .spec.holder.class.name}
+        - {name: HOLDER.INSTANCE, type: string, jsonPath: .spec.holder.instance.name}
+        - {name: HOLDER.INSTANCE.UID, type: string, jsonPath: .spec.holder.instance.uid}
+        - {name: HOLDER.WORK, type: string, jsonPath: .spec.holder.work}
+        - {name: MESSAGE.SENT_AT, type: string, jsonPath: .status.sentAt}
+        - {name: OCCUPANCY.STARTED_AT, type: string, jsonPath: .status.firstReceivedAt}
+        - {name: OCCUPANCY.EXPIRES_AT, type: string, jsonPath: .status.visibleAt}
+        - {name: OCCUPANCY.ENDED_AT, type: string, jsonPath: .status.endedAt}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [queue, messageGroupId, priority, holder, purpose]
+              x-kubernetes-validations:
+                - rule: "!has(oldSelf.deleted) || !oldSelf.deleted || (has(self.deleted) && self.deleted)"
+                  message: deleted は一度 true にしたら戻せない
+                - rule: "self.queue == oldSelf.queue && self.messageGroupId == oldSelf.messageGroupId && self.priority == oldSelf.priority"
+                  message: queue・messageGroupId・priority は送った後に変えられない
+              properties:
+                queue:
+                  type: string
+                  minLength: 1
+                  maxLength: 253
+                messageGroupId:
+                  type: string
+                  minLength: 1
+                  # SQS と同じ上限（「The length of MessageGroupId is 128 characters.」）
+                  maxLength: 128
+                priority:
+                  type: integer
+                  enum: [100, 50]
+                holder:
+                  type: object
+                  required: [kind, class, instance]
+                  properties:
+                    kind:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    class:
+                      type: object
+                      required: [name]
+                      x-kubernetes-preserve-unknown-fields: true
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                    instance:
+                      type: object
+                      required: [name]
+                      x-kubernetes-preserve-unknown-fields: true
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                        uid:
+                          type: string
+                          maxLength: 64
+                        # 持ち主が k8s のオブジェクトなら、ここに書く。順番係は、これが消えたら期限を待たずに切る。
+                        objectRef:
+                          type: object
+                          required: [apiVersion, kind, name, uid]
+                          properties:
+                            apiVersion: {type: string, minLength: 1}
+                            kind: {type: string, minLength: 1}
+                            namespace: {type: string}
+                            name: {type: string, minLength: 1}
+                            uid: {type: string, minLength: 1}
+                    work:
+                      type: string
+                      maxLength: 253
+                purpose:
+                  type: object
+                  required: [kind]
+                  properties:
+                    kind:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    note:
+                      type: string
+                      maxLength: 200
+                visibilityTimeoutSeconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 43200
+                maxHoldSeconds:
+                  type: integer
+                  minimum: 0
+                  # SQS の可視性の上限と同じ 12 時間
+                  maximum: 43200
+                changeVisibility:
+                  type: object
+                  required: [seconds, requestedAt]
+                  properties:
+                    seconds:
+                      type: integer
+                      minimum: 0
+                      maximum: 43200
+                    requestedAt:
+                      type: string
+                      format: date-time
+                deleted:
+                  type: boolean
+                batch:
+                  type: object
+                  required: [id, groups]
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    groups:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+            status:
+              type: object
+              properties:
+                state:
+                  type: string
+                  enum: [Queued, InFlight, Deleted, Cancelled, DeadLetter, Expired, Rejected]
+                sentAt: {type: string, format: date-time}
+                orderAt: {type: string, format: date-time}
+                firstReceivedAt: {type: string, format: date-time}
+                visibleAt: {type: string, format: date-time}
+                endedAt: {type: string, format: date-time}
+                appliedChangeRequestedAt: {type: string, format: date-time}
+                receiveCount: {type: integer, minimum: 0}
+                reason: {type: string}
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime]
+                    properties:
+                      type: {type: string}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string}
+                      message: {type: string}
+                      lastTransitionTime: {type: string, format: date-time}

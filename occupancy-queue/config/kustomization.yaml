@@ -1,0 +1,9 @@
+# 占有のキューの汎用の部品の、クラスタに入れるもの（CRD 3 つと、名乗りの縛りの雛形）。
+# 使う側は、このディレクトリを resources に書き、パラメータの ConfigMap を自分で置く。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - crd/occupancyqueue.yaml
+  - crd/occupancy.yaml
+  - crd/occupancygrouppause.yaml
+  - policy/name-binding.yaml

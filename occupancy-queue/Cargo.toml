@@ -1,0 +1,26 @@
+# 占有のキューの汎用の部品（順番係と入口の道具）。独立したリポジトリができたら、このディレクトリごと移す。
+# パッケージの名前は仮の値。リポジトリの名前が決まったら、ここ（package.name）だけを変える。
+[package]
+name = "occupancy-queue"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+# 値の形（CRD の spec・status）を JSON と行き来する。kube-rs と k8s-openapi が使う組み合わせと同じ。
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+# 時刻（RFC 3339）を読む。k8s-openapi 0.29 の metav1.Time の中身（jiff::Timestamp）と同じ型にする。
+jiff = "0.2.46"
+# k8s の API の読み書き。http-proxy は、HTTPS_PROXY のある環境で NO_PROXY を読んで直につなぐため。
+kube = { version = "5.3.0", default-features = false, features = ["client", "config", "rustls-tls", "ring", "http-proxy", "runtime"] }
+k8s-openapi = { version = "0.29.0", features = ["v1_37"] }
+tokio = { version = "1.55.1", features = ["rt", "macros", "time"] }
+# 知らせ（watch）のストリームを読む。
+futures = "0.3.34"
+# 順番係のリーダー選出。
+kube-leader-election = "0.45.2"
+
+[lints.rust]
+unsafe_code = "forbid"
