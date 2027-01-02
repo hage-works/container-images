@@ -34,11 +34,14 @@ type Config struct {
 	waitTimeout time.Duration
 }
 
-// Command は 1 つの合図。「<Command> [<Option>] <Target>」を WorkflowTemplate に結びつける。
-// 例：command: /restart、option: --force、target: web は「/restart --force web」
+// Command は 1 つの合図。「<Command> [<Option> [<Value>]] <Target>」を WorkflowTemplate に結びつける。
+// 例：command: /restart、option: --force、target: web は「/restart --force web」。
+// 値を取るオプション：command: /test、option: --case、value: login、target: web は「/test --case login web」。
+// 打たれた値は WorkflowTemplate の名前や引数に入れず、表の中のちょうど同じ組み合わせだけを動かす。
 type Command struct {
 	Command          string `yaml:"command"`
 	Option           string `yaml:"option"`
+	Value            string `yaml:"value"`
 	Target           string `yaml:"target"`
 	WorkflowTemplate string `yaml:"workflowTemplate"`
 	Description      string `yaml:"description"`
@@ -48,10 +51,14 @@ type Command struct {
 
 // String は、スラッシュコマンドで打つときの形
 func (c Command) String() string {
-	if c.Option == "" {
+	switch {
+	case c.Option == "":
 		return c.Command + " " + c.Target
+	case c.Value == "":
+		return c.Command + " " + c.Option + " " + c.Target
+	default:
+		return c.Command + " " + c.Option + " " + c.Value + " " + c.Target
 	}
-	return c.Command + " " + c.Option + " " + c.Target
 }
 
 // LoadConfig は YAML の設定を読んで確かめる
@@ -108,6 +115,12 @@ func ParseConfig(b []byte) (*Config, error) {
 	if c.SlashDisabled && (c.MessagePrefix == "" || len(c.AllowedChannels) == 0) {
 		return nil, fmt.Errorf("slashDisabled には messagePrefix と allowedChannels が要る（どの打ち方でも動かない設定は誤り）")
 	}
+	// 値を取るオプションは、同じオプションのどの合図でも値を取る（取る・取らないが混ざると、読み方が決まらない）
+	for _, cmd := range c.Commands {
+		if cmd.Option != "" && cmd.Value == "" && c.valueOptions()[strings.ToLower(cmd.Option)] {
+			return nil, fmt.Errorf("オプション %s は、ほかの合図で値を取るので、この合図にも value が要る: %q", cmd.Option, cmd)
+		}
+	}
 	seen := map[string]bool{}
 	for _, cmd := range c.Commands {
 		if !strings.HasPrefix(cmd.Command, "/") || len(cmd.Command) < 2 {
@@ -119,13 +132,16 @@ func ParseConfig(b []byte) (*Config, error) {
 		if cmd.Option != "" && !strings.HasPrefix(cmd.Option, "--") {
 			return nil, fmt.Errorf("option は -- で始める: %q", cmd.Option)
 		}
+		if cmd.Value != "" && cmd.Option == "" {
+			return nil, fmt.Errorf("value は option と一緒に書く: %+v", cmd)
+		}
 		for _, u := range cmd.AllowedUsers {
 			if !slices.Contains(c.AllowedUsers, u) {
 				return nil, fmt.Errorf("合図 %q の allowedUsers の %q が、全体の allowedUsers にない", cmd, u)
 			}
 		}
 		// 打たれた文と同じ読み方で読んで、自分に戻るかを確かめる（空白や、help などの紛らわしい名前を止める）
-		inv, ok := parse(cmd.String())
+		inv, ok := c.parse(cmd.String())
 		if !ok || inv.help || !inv.matches(cmd) {
 			return nil, fmt.Errorf("打っても読み取れない合図: %q", cmd)
 		}
