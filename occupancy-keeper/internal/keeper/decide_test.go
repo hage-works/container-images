@@ -195,6 +195,7 @@ func TestSleepRequestAfterLastOccupancyEnds(t *testing.T) {
 		{"眠っている", []Message{ended("a", Deleted, time.Minute, "")}, map[string]string{}, nil},
 		{"復旧中", []Message{ended("a", Deleted, time.Minute, "")}, with(names.Recovery, "{}"), nil},
 		{"受け取り中がある", []Message{ended("a", Deleted, time.Minute, ""), nightly(InFlight)}, awake, nil},
+		{"次の占有が待っている（受け取られる前）", []Message{ended("a", Deleted, time.Minute, ""), nightly(Queued)}, awake, nil},
 	}
 	for _, c := range cases {
 		p := Decide(Observed{Now: now, Messages: c.messages, Lease: c.lease}, names)
@@ -204,6 +205,36 @@ func TestSleepRequestAfterLastOccupancyEnds(t *testing.T) {
 		}
 		if c.want != nil && (got == nil || *got != *c.want) {
 			t.Errorf("%s：頼み %v、期待 %s", c.name, got, *c.want)
+		}
+	}
+}
+
+// 係が出した頼みに常駐がまだ答えないうちに次の占有が来たら、頼みを取り下げるか。ほかの者の頼みは消さないか。
+func TestSleepRequestWithdrawnWhenNextOccupancyComes(t *testing.T) {
+	prev := nightly(Deleted)
+	prev.UID, prev.EndedAt = "a", now.Add(-time.Minute)
+	lease := func(request string) map[string]string {
+		return map[string]string{names.AgentSeen: rfc(now.Add(-10 * time.Second)), names.SleepRequest: request}
+	}
+	cases := []struct {
+		name     string
+		messages []Message
+		request  string
+		withdraw bool
+	}{
+		{"次が受け取り中", []Message{prev, nightly(InFlight)}, "a normal", true},
+		{"次が待ち", []Message{prev, nightly(Queued)}, "a normal", true},
+		{"次が無い", []Message{prev}, "a normal", false},
+		{"Slack の頼み（ID が要求の uid でない）", []Message{prev, nightly(InFlight)}, "slack-1798 normal", false},
+	}
+	for _, c := range cases {
+		p := Decide(Observed{Now: now, Messages: c.messages, Lease: lease(c.request)}, names)
+		got, changed := p.Annotations[names.SleepRequest]
+		if c.withdraw && (!changed || got != nil) {
+			t.Errorf("%s：頼みを取り下げるはずが %v（変える %v）", c.name, got, changed)
+		}
+		if !c.withdraw && changed {
+			t.Errorf("%s：頼みを変えないはずが %v", c.name, got)
 		}
 	}
 }
