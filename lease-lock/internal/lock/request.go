@@ -171,6 +171,11 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 	return Outcome{unanswered, last}, nil
 }
 
+// WithDeadline は、やり方の {deadline} を now+d の時刻（RFC 3339、UTC、秒まで）に置き換える。
+func WithDeadline(mode string, now time.Time, d time.Duration) string {
+	return strings.ReplaceAll(mode, "{deadline}", now.Add(d).UTC().Truncate(time.Second).Format(time.RFC3339))
+}
+
 // Cancel は、残っている頼みごとを消す（誰が頼んだものでも）。頼んだ側は superseded で終わる。
 func (r *Runner) Cancel(ctx context.Context, prefix, name string) error {
 	key := requestKey(prefix, name)

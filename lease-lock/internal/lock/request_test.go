@@ -285,3 +285,11 @@ func TestRequestWithAnswerLeaseIgnoresNonFinalAnswers(t *testing.T) {
 		t.Fatalf("答えの無い頼みごとが残った: %q", v)
 	}
 }
+
+func TestWithDeadlinePutsTheTimeInTheMode(t *testing.T) {
+	now := time.Date(2027, 1, 2, 10, 0, 0, 500_000_000, time.FixedZone("JST", 9*3600))
+	got := WithDeadline("agent-check/x,{deadline},sha256:ab", now, 540*time.Second)
+	if got != "agent-check/x,2027-01-02T01:09:00Z,sha256:ab" {
+		t.Fatalf("期限の置き換えが違う: %q", got)
+	}
+}
