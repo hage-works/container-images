@@ -5,7 +5,7 @@
 // 使い方：
 //
 //	occupancy-keeper --namespace <名前空間> --group <グループ ID> --lease <名前空間>/<名前> --annotation-prefix <接頭辞>
-//	                 --stay-annotation <注記の名前> --wake-workflow-template <名前空間>/<名前>
+//	                 --stay-annotation <注記の名前> [--linger 10m] --wake-workflow-template <名前空間>/<名前>
 //	                 [--queue default] [--api-group <API グループ>] [--class-field <種類>=<JSON Pointer>]... [--interval 10s] [--once]
 //
 // 周回は今の状態から決めるので（level-based）、知らせを取りこぼしても次の周回で正しいところへ寄る。
@@ -63,7 +63,8 @@ func main() {
 	flag.StringVar(&c.APIGroup, "api-group", "occupancy.example.invalid", "占有のキューの CRD の API グループ")
 	flag.StringVar(&lease, "lease", "", "常駐が読む Lease（<名前空間>/<名前>）")
 	flag.StringVar(&prefix, "annotation-prefix", "", "Lease の注記と、起こした Workflow のラベルの接頭辞（例：example.invalid/）")
-	flag.StringVar(&c.StayAnnotation, "stay-annotation", "", "要求の「終わっても眠らせない」の注記の名前（値が stay のとき）")
+	flag.StringVar(&c.StayAnnotation, "stay-annotation", "", "要求の「終わっても眠らせない」の注記の名前（値が stay なら眠らせる頼みを出さず、linger なら --linger だけ遅らせる）")
+	flag.DurationVar(&c.Linger, "linger", 10*time.Minute, "注記が linger の占有が終わってから、眠らせる頼みを出すまでの長さ")
 	flag.StringVar(&wake, "wake-workflow-template", "", "起こすときに名指しする WorkflowTemplate（<名前空間>/<名前>）")
 	flag.Var(classFields(c.ClassFields), "class-field", "占有者の種類ごとに、クラスの語を読む JSON Pointer（<種類>=<Pointer>、何度でも）")
 	flag.DurationVar(&interval, "interval", 10*time.Second, "周回の間隔")

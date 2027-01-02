@@ -19,7 +19,7 @@
 | グループに受け取り中（`status.state` が `InFlight`）の要求が 1 件 | Lease の注記 `<接頭辞>occupancy` に、その占有者を ASCII の JSON `{"uid","kind","class","purpose","visibleAt"}`（256 文字まで）で写す。クラスは、占有者の種類（`spec.holder.kind`）ごとに `--class-field` の JSON Pointer で読む 1 つの語（無ければ `/class/name`）。ASCII でない文字は `\uXXXX` で書く |
 | 受け取り中が無い、または 2 件以上（順番係の決まりが破れている）、または写しが 256 文字を超える | 写しの注記を消す（2 件以上と長すぎは知らせる） |
 | 受け取り中があり、機械が起きていない（常駐の生存の印 `<接頭辞>agent-seen` が 90 秒のうちに書かれていない） | `--wake-workflow-template` を名指しした Argo Workflows の Workflow を作って起こす。届いたかが分からないので、起きるまで 60 秒おきに作り直す。最後に起こした時刻は、作った Workflow のラベル `<接頭辞>wake-group` から読む（係が立ち上がり直しても間隔が保たれる） |
-| 受け取り中も待ち（`Queued`）も無く、機械が起きていて、復旧中でない | 最後に使い終わった要求（`Deleted`・`DeadLetter`）の uid で、眠らせる頼み `<接頭辞>sleep-request` に「<uid> normal」を書く。同じ uid の頼みか答え（`<接頭辞>sleep-answer`）が Lease にあれば出し直さない。最後の要求の注記 `--stay-annotation` が `stay` なら出さない |
+| 受け取り中も待ち（`Queued`）も無く、機械が起きていて、復旧中でない | 最後に使い終わった要求（`Deleted`・`DeadLetter`）の uid で、眠らせる頼み `<接頭辞>sleep-request` に「<uid> normal」を書く。同じ uid の頼みか答え（`<接頭辞>sleep-answer`）が Lease にあれば出し直さない。最後の要求の注記 `--stay-annotation` が `stay` なら出さず、`linger` なら終わってから `--linger`（初期値 10 分）たつまで出さない（続けて使う見込みの使い手が、使うたびに機械を起こし直さないため。待っている次の要求は、その間も受け取られる） |
 | 受け取り中か待ちがあり、Lease の眠らせる頼みの ID がグループの要求の uid（この係が出した頼み）で、常駐がまだ答えていない | 頼みを消す（前の占有が終わった後に次の占有が来たとき、常駐が次の占有の前で眠らないように）。ID が要求の uid でない頼み（ほかの者が出したもの）は消さない |
 | 常駐が復旧中の記録 `<接頭辞>recovery` を書いている | グループを止める印（`OccupancyGroupPause`、受け取り中を中断する）を作る。記録が消えたら印を消す |
 

@@ -188,6 +188,8 @@ func TestSleepRequestAfterLastOccupancyEnds(t *testing.T) {
 		{"取り下げだけ", []Message{ended("a", Cancelled, time.Minute, "")}, awake, nil},
 		{"時間切れだけ", []Message{ended("a", Expired, time.Minute, "")}, awake, nil},
 		{"最後の占有が stay", []Message{ended("a", Deleted, 2*time.Minute, ""), ended("b", Deleted, time.Minute, "stay")}, awake, nil},
+		{"最後の占有が linger で、終わってから猶予の内", []Message{ended("a", Deleted, time.Minute, "linger")}, awake, nil},
+		{"最後の占有が linger で、猶予を過ぎた", []Message{ended("a", Deleted, 11*time.Minute, "linger")}, awake, ptr("a normal")},
 		{"前の占有が stay で最後は普通", []Message{ended("a", Deleted, time.Minute, ""), ended("b", Deleted, 2*time.Minute, "stay")}, awake, ptr("a normal")},
 		{"もう頼んだ", []Message{ended("a", Deleted, time.Minute, "")}, with(names.SleepRequest, "a normal"), nil},
 		{"もう答えた", []Message{ended("a", Deleted, time.Minute, "")}, with(names.SleepAnswer, "a sleeping"), nil},
@@ -198,7 +200,7 @@ func TestSleepRequestAfterLastOccupancyEnds(t *testing.T) {
 		{"次の占有が待っている（受け取られる前）", []Message{ended("a", Deleted, time.Minute, ""), nightly(Queued)}, awake, nil},
 	}
 	for _, c := range cases {
-		p := Decide(Observed{Now: now, Messages: c.messages, Lease: c.lease}, names)
+		p := Decide(Observed{Now: now, Messages: c.messages, Lease: c.lease, Linger: 10 * time.Minute}, names)
 		got, changed := p.Annotations[names.SleepRequest]
 		if c.want == nil && changed {
 			t.Errorf("%s：頼みを出さないはずが %v", c.name, got)
