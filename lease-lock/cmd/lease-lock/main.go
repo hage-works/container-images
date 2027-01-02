@@ -19,6 +19,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,7 @@ func main() {
 	answerLease := fs.String("answer-lease", "", "request：答えを、同じ名前空間のこの Lease から読む（答える側が頼みごとの Lease に書けないとき。答えを読んだら頼む側が頼みごとを消す）")
 	deadlineSecs := fs.Int("deadline-seconds", 0, "request：--mode の {deadline} を、今からこの秒数後の時刻（RFC 3339、UTC、秒まで）に置き換える")
 	finalAnswers := fs.String("final-answers", "", "request：この言葉（コンマ区切り）の答えだけを終わりとして扱い、ほかの言葉の答えの間は待ち続ける")
+	okAnswers := fs.String("ok-answers", "", "request：結果の言葉がこのどれか（コンマ区切り）でなければ、結果を書いた後に終了コード 1 で終わる（--out のときも）")
 	outFile := fs.String("out", "", "acquire・request・await：結果の文を書くファイル")
 	say := lock.Sayings{}
 	fs.Var(say, "say", "acquire・request・await：結果の言葉と文（言葉=文。{detail} は補足に置き換わる。何度でも書ける）")
@@ -152,12 +154,20 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		bad := *okAnswers != "" && !slices.Contains(strings.Split(*okAnswers, ","), o.Code)
 		if *outFile != "" {
 			if err := say.Write(*outFile, o); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
+			if bad {
+				os.Exit(1)
+			}
 			os.Exit(0)
+		}
+		if bad {
+			fmt.Fprintf(os.Stderr, "結果が %s でない: %s %s\n", *okAnswers, o.Code, o.Detail)
+			os.Exit(1)
 		}
 		if o.Code == lock.OutcomeHeld || o.Code == lock.OutcomeNoAnswer || o.Code == lock.OutcomeAgentSilent || o.Code == lock.OutcomeSuperseded {
 			os.Exit(lock.ExitWaitExceeded)
