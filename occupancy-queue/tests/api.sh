@@ -291,9 +291,39 @@ after="$(k -n occupancy get occupancy t1 -o jsonpath='{.status.visibleAt}')"
 applied="$(k -n occupancy get occupancy t1 -o jsonpath='{.status.appliedChangeRequestedAt}')"
 if [ -n "${applied}" ] && [ "${after}" \> "${before}" ]; then ok "change-message-visibility で期限が延びる（${before} → ${after}）"; else ng "延長：${before} → ${after}（${applied}）"; fi
 
+# 受け取り中の間、延ばし続ける（--repeat-every）。受け取り中でなくなったら 0 で終わる
+occ change-message-visibility --name t1 --seconds 900 --repeat-every 1 >"${work}/repeat.log" &
+rep=$!
+sleep 3
+n="$(grep -c requestedSeconds "${work}/repeat.log")"
+sendm t4 machine-t >/dev/null
+occ cancel-message --name t4 >/dev/null
+k -n occupancy patch occupancy t1 --type=merge -p '{"spec":{"deleted":true}}' >/dev/null
+run_queue
+for _ in 1 2 3 4 5; do kill -0 "${rep}" 2>/dev/null || break; sleep 1; done
+if kill -0 "${rep}" 2>/dev/null; then
+  kill "${rep}"; ng "--repeat-every が、受け取り中でなくなっても終わらない"
+elif wait "${rep}" && [ "${n}" -ge 2 ] && grep -q '"stopped":true' "${work}/repeat.log"; then
+  ok "--repeat-every で受け取り中の間は延ばし続け（${n} 回）、受け取り中でなくなったら 0 で終わる"
+else
+  ng "--repeat-every：回数 ${n}、$(tail -1 "${work}/repeat.log")"
+fi
+
+# 要求に注記を付けて送る（使う側の言葉。順番係は読まない）
+occ send-message --name t5 --message-group-id machine-t --priority 100 --holder "$(holder t5)" --purpose-kind nightly --annotation example.invalid/on-end=stay --annotation example.invalid/note=a=b >/dev/null
+got="$(k -n occupancy get occupancy t5 -o json | jq -r '[.metadata.annotations["example.invalid/on-end"], .metadata.annotations["example.invalid/note"]] | join(" ")')"
+if [ "${got}" = "stay a=b" ]; then ok "--annotation で要求に注記を付けて送れる（値の = は値に残る）"; else ng "注記：${got}"; fi
+if occ send-message --name t6 --message-group-id machine-t --priority 100 --holder "$(holder t6)" --purpose-kind nightly --annotation novalue >/dev/null 2>&1; then
+  ng "= の無い --annotation が通った"
+else
+  ok "= の無い --annotation は使い方の誤り"
+fi
+occ cancel-message --name t5 >/dev/null
+run_queue
+
 list="$(occ list-messages --message-group-id machine-t --output json | jq -r '[.[].name] | join(" ")')"
 table="$(occ list-messages --message-group-id machine-t | head -1 | awk '{print $1, $2, $4}')"
-if [ "${list}" = "t1 t2 t3" ] && [ "${table}" = "NAME OCCUPANCY.STATE MESSAGE.GROUP_ID" ]; then
+if [ "${list}" = "t1 t2 t3 t4 t5" ] && [ "${table}" = "NAME OCCUPANCY.STATE MESSAGE.GROUP_ID" ]; then
   ok "list-messages は 1 つの資源の要求を並べる時刻の順に、CRD の表示列と同じ列名で出す"
 else
   ng "一覧：${list} / ${table}"

@@ -48,14 +48,19 @@ fn now() -> i64 {
 struct Args {
     values: BTreeMap<String, String>,
     flags: Vec<String>,
+    repeated: Vec<(String, String)>,
 }
 
 const FLAGS: &[&str] = &["--cancel-on-timeout", "--interrupt-in-flight"];
+
+/// 何度でも渡せる引数（`--annotation 名前=値`）。
+const REPEATED: &[&str] = &["--annotation"];
 
 impl Args {
     fn parse(args: impl Iterator<Item = String>) -> Self {
         let mut values = BTreeMap::new();
         let mut flags = Vec::new();
+        let mut repeated = Vec::new();
         let mut args = args.peekable();
         while let Some(a) = args.next() {
             if !a.starts_with("--") {
@@ -66,11 +71,28 @@ impl Args {
                 continue;
             }
             let v = args.next().unwrap_or_else(|| usage());
+            if REPEATED.contains(&a.as_str()) {
+                repeated.push((a, v));
+                continue;
+            }
             if values.insert(a, v).is_some() {
                 usage();
             }
         }
-        Args { values, flags }
+        Args {
+            values,
+            flags,
+            repeated,
+        }
+    }
+
+    /// 何度でも渡せる引数の値を、渡した順に取り出す。
+    fn take_all(&mut self, name: &str) -> Vec<String> {
+        let (got, rest) = std::mem::take(&mut self.repeated)
+            .into_iter()
+            .partition(|(k, _)| k == name);
+        self.repeated = rest;
+        got.into_iter().map(|(_, v)| v).collect()
     }
 
     fn take(&mut self, name: &str) -> Option<String> {
@@ -101,7 +123,13 @@ impl Args {
 
     /// 読まなかった引数が残っていたら、使い方の誤りにする（綴りの誤りを黙って無視しない）。
     fn done(self) {
-        if let Some(k) = self.values.keys().chain(self.flags.iter()).next() {
+        if let Some(k) = self
+            .values
+            .keys()
+            .chain(self.flags.iter())
+            .chain(self.repeated.iter().map(|(k, _)| k))
+            .next()
+        {
             eprintln!("知らない引数：{k}");
             usage();
         }
@@ -144,6 +172,14 @@ async fn main() {
                     usage()
                 }
             };
+            let mut annotations = BTreeMap::new();
+            for kv in a.take_all("--annotation") {
+                let Some((k, v)) = kv.split_once('=') else {
+                    eprintln!("--annotation は 名前=値 で渡す：{kv}");
+                    usage()
+                };
+                annotations.insert(k.to_string(), v.to_string());
+            }
             let spec = OccupancySpec {
                 queue: a.take("--queue").unwrap_or_else(|| "default".to_string()),
                 message_group_id: a.need("--message-group-id"),
@@ -160,7 +196,7 @@ async fn main() {
                 batch,
             };
             a.done();
-            match client::send_message(&client, &namespace, &name, &spec).await {
+            match client::send_message(&client, &namespace, &name, &spec, &annotations).await {
                 Ok(s) => {
                     if s.differs {
                         eprintln!(
@@ -200,12 +236,39 @@ async fn main() {
         "change-message-visibility" => {
             let name = a.need("--name");
             let seconds = a.number("--seconds").unwrap_or_else(|| usage());
+            let every: Option<u64> = a.number("--repeat-every");
             a.done();
-            match client::change_message_visibility(&client, &namespace, &name, seconds, now())
-                .await
-            {
-                Ok(m) => println!("{}", line(&m, json!({"requestedSeconds": seconds}))),
-                Err(e) => fail(e),
+            let Some(every) = every else {
+                match client::change_message_visibility(&client, &namespace, &name, seconds, now())
+                    .await
+                {
+                    Ok(m) => println!("{}", line(&m, json!({"requestedSeconds": seconds}))),
+                    Err(e) => fail(e),
+                }
+                return;
+            };
+            // 受け取り中の間、every 秒おきに延ばし続ける（使う側の生存の印。止まると、可視性の期限で要求が切れる）。
+            // 受け取り中でなくなったか要求が無くなったら、0 で終わる。それ以外の失敗は知らせて次の回にやり直す
+            if every == 0 {
+                eprintln!("--repeat-every は 1 以上");
+                usage()
+            }
+            loop {
+                match client::change_message_visibility(&client, &namespace, &name, seconds, now())
+                    .await
+                {
+                    Ok(m) => println!("{}", line(&m, json!({"requestedSeconds": seconds}))),
+                    Err(client::Error::State { state, .. }) => {
+                        println!("{}", json!({"name": name, "state": state, "stopped": true}));
+                        return;
+                    }
+                    Err(client::Error::NotFound(_)) => {
+                        println!("{}", json!({"name": name, "gone": true, "stopped": true}));
+                        return;
+                    }
+                    Err(e) => eprintln!("延ばせなかった（次の回にやり直す）：{e}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(every)).await;
             }
         }
         "delete-message" | "cancel-message" => {

@@ -7,6 +7,7 @@
 //!   間で順番係が状態を変えたら 409 で断られるので、読み直して確かめ直す（確かめた状態と違う状態に書かない）。
 //! - 送るのは冪等：同じ名前の要求があれば、新しく作らずにその要求を返す（SQS の `MessageDeduplicationId` にあたる）。
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -138,12 +139,13 @@ pub async fn send_message(
     namespace: &str,
     name: &str,
     spec: &OccupancySpec,
+    annotations: &BTreeMap<String, String>,
 ) -> Result<Sent, Error> {
     let api = occupancies(client, namespace);
     let object: DynamicObject = serde_json::from_value(json!({
         "apiVersion": format!("{}/{}", names::API_GROUP, names::API_VERSION),
         "kind": names::MESSAGE_KIND,
-        "metadata": {"name": name, "namespace": namespace},
+        "metadata": {"name": name, "namespace": namespace, "annotations": annotations},
         "spec": spec,
     }))
     .map_err(|e| Error::Invalid(format!("要求が組み立てられない：{e}")))?;
