@@ -12,6 +12,8 @@
 //!   眠らせる処理は呼ばない。終了コードは、0：終わった（何もしなかった回を含む）、3：頼まれた版に入れ替えてほしい（標準出力に
 //!   「update <digest>」）、2：読めない・書けない。
 //! - `--check-local <秒>`：クラスタに触らず、確かめの窓・フック・電源・時計の部分だけを <秒> 流して表示する（実行機の確かめ用）。
+//! - `--check-local <秒> --press-key-after <秒>`：同じく流し、途中でキーを 1 回送って、人の操作として外れるかを確かめる
+//!   （stop=person で終わり、窓とフックが外れれば成功）。
 
 // 窓を持たない作り（GUI のサブシステム）にする。1 分おきのタスクから動かしても、黒い窓が出ない。
 // 端末から流したときは、親の端末につないで表示する（src/win/console.rs）。
@@ -31,6 +33,7 @@ fn main() -> std::process::ExitCode {
     let mut notice_test: Option<u64> = None;
     let mut check_poll = false;
     let mut check_local: Option<u64> = None;
+    let mut press_key_after: Option<u64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -42,6 +45,10 @@ fn main() -> std::process::ExitCode {
             "--check-poll" => check_poll = true,
             "--check-local" => match args.next().and_then(|v| v.parse().ok()) {
                 Some(secs) => check_local = Some(secs),
+                None => return std::process::ExitCode::from(2),
+            },
+            "--press-key-after" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(secs) => press_key_after = Some(secs),
                 None => return std::process::ExitCode::from(2),
             },
             "--dir" => match args.next() {
@@ -58,7 +65,11 @@ fn main() -> std::process::ExitCode {
         return agent::notice_test(secs);
     }
     if let Some(secs) = check_local {
-        return checker::local(secs);
+        return checker::local(secs, press_key_after);
+    }
+    if press_key_after.is_some() {
+        eprintln!("--press-key-after は --check-local と一緒に使う");
+        return std::process::ExitCode::from(2);
     }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -626,7 +637,8 @@ mod checker {
     }
 
     /// クラスタに触らずに <秒> だけ流す（実行機の確かめ用）。
-    pub fn local(secs: u64) -> std::process::ExitCode {
+    /// `press_after` があれば、その秒で F24 を 1 回送り、人の操作として止まる（stop=person）ことを期待する。
+    pub fn local(secs: u64, press_after: Option<u64>) -> std::process::ExitCode {
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -635,9 +647,14 @@ mod checker {
             Err(_) => return std::process::ExitCode::from(2),
         };
         let until = Millis::seconds(secs as i64);
+        let press_at = press_after.map(|p| Millis::seconds(p as i64));
+        let mut pressed = 0;
         let o = rt.block_on(async {
             let s = Session::begin().await;
             let stop = loop {
+                if pressed == 0 && press_at.is_some_and(|at| s.elapsed() >= at) {
+                    pressed = input::press_test_key();
+                }
                 if s.person() {
                     break Stop::Person;
                 }
@@ -648,8 +665,17 @@ mod checker {
             };
             s.end(stop).await
         });
-        println!("{}", o.detail());
-        if o.all_ok() && o.stop == Stop::Done {
+        if press_at.is_some() {
+            println!("{} pressed={pressed}", o.detail());
+        } else {
+            println!("{}", o.detail());
+        }
+        let want = if press_at.is_some() {
+            Stop::Person
+        } else {
+            Stop::Done
+        };
+        if o.all_ok() && o.stop == want {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::from(1)

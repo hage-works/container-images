@@ -69,6 +69,12 @@ jobs:
           $out = & target/release/occupancy-gate.exe --check-local 5 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::--check-local が終了コード $LASTEXITCODE で終わった"; exit 1 }
+      - name: 人のキーで外れるかを、実行機が自分でキーを送って確かめる（3 秒で F24 を送り、stop=person で窓とフックが外れる）
+        run: |
+          $out = & target/release/occupancy-gate.exe --check-local 20 --press-key-after 3 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::キーを送っても外れなかった（終了コード $LASTEXITCODE）"; exit 1 }
+          if ($out -notmatch 'stop=person' -or $out -notmatch 'pressed=2') { Write-Host "::error::キーの経路で止まっていない"; exit 1 }
       - name: 実行ファイルの SHA-256 を出す
         run: |
           $h = (Get-FileHash -Algorithm SHA256 target/release/occupancy-gate.exe).Hash.ToLowerInvariant()
