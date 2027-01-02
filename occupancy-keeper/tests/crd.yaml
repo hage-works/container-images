@@ -1,0 +1,44 @@
+# 試験のための CRD。係が読む項目だけを持つ最小の形（本物の CRD は、占有のキューの部品が持つ）。
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: occupancies.occupancy.example.invalid}
+spec:
+  group: occupancy.example.invalid
+  scope: Namespaced
+  names: {kind: Occupancy, listKind: OccupancyList, plural: occupancies, singular: occupancy}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources: {status: {}}
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: occupancygrouppauses.occupancy.example.invalid}
+spec:
+  group: occupancy.example.invalid
+  scope: Namespaced
+  names: {kind: OccupancyGroupPause, listKind: OccupancyGroupPauseList, plural: occupancygrouppauses, singular: occupancygrouppause}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+# Argo Workflows の Workflow（係は作るだけ。動かす者はいない）
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: workflows.argoproj.io}
+spec:
+  group: argoproj.io
+  scope: Namespaced
+  names: {kind: Workflow, listKind: WorkflowList, plural: workflows, singular: workflow}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}

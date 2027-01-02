@@ -7,6 +7,7 @@
 | `ghcr.io/hage-works/cucumber-ansible` | [cucumber-ansible/](cucumber-ansible/) | cucumber-js のステップから `ansible-playbook` を呼ぶシナリオを流す道具 |
 | `ghcr.io/hage-works/cluster-show` | [cluster-show/](cluster-show/) | Kubernetes のクラスタの今の様子（ノード・Pod・Argo CD・Workflow の結果）を、読むだけで人が読む短い文にする道具 |
 | `ghcr.io/hage-works/lease-lock` | [lease-lock/](lease-lock/) | Kubernetes の Lease 1 つを持ち主が 1 人だけの権利として取る・手放す・見張る道具と、Wake on LAN のマジックパケットを送る道具 |
+| `ghcr.io/hage-works/occupancy-keeper` | [occupancy-keeper/](occupancy-keeper/) | 占有のキューの 1 つのグループ（1 つの機械）の資源の係。占有者を機械の常駐が読む Lease に写し、占有に合わせて起こす・眠らせる |
 | `ghcr.io/hage-works/occupancy-queue` | [occupancy-queue/](occupancy-queue/) | 占有のキュー（CRD）の順番係と入口の道具（仮の名前）。資源ごとの占有の申し込みを 1 本のキューに並べ、1 つの資源を持てるのは 1 人だけにする |
 | `ghcr.io/hage-works/occupancy-gate` | [occupancy-gate/](occupancy-gate/) | Windows の機械の上の常駐。占有のキューの受け取り中の占有者を Lease から読み、人が使ってよい占有のときだけ画面の扉を開ける（コンテナイメージではなく、実行ファイル 1 つの OCI の成果物） |
 | `ghcr.io/hage-works/slack-workflow-bot` | [slack-workflow-bot/](slack-workflow-bot/) | Slack の合図を受けて、決めた WorkflowTemplate から Argo Workflows の Workflow を出し、結果を返す bot（Socket Mode） |
