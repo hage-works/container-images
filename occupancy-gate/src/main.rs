@@ -13,6 +13,10 @@
 //!   「update <digest>」）、2：読めない・書けない。
 //! - `--check-local <秒>`：クラスタに触らず、確かめの窓・フック・電源・時計の部分だけを <秒> 流して表示する（実行機の確かめ用）。
 
+// 窓を持たない作り（GUI のサブシステム）にする。1 分おきのタスクから動かしても、黒い窓が出ない。
+// 端末から流したときは、親の端末につないで表示する（src/win/console.rs）。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
     eprintln!("occupancy-gate は Windows で動かす。判定の単体テストは cargo test で流れる");
@@ -21,6 +25,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    occupancy_gate::win::console::attach_parent();
     let mut dir = std::path::PathBuf::from(r"C:\ProgramData\occupancy-gate");
     let mut once = false;
     let mut notice_test: Option<u64> = None;
@@ -662,6 +667,36 @@ mod checker {
             .map(|s| s.trim().to_string())
     }
 
+    /// 置き場所の Update-OccupancyGate.ps1 を、窓を出さずに立てる（入れ替えは、取る・照らす・前の版を残すまでそのスクリプトがする）。
+    /// スクリプトが無ければ何もしない（答え update を見た確かめる側が、入れ替わらないことを知る）。
+    fn spawn_update(dir: &Path, image: &str, digest: &str) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = dir.join("Update-OccupancyGate.ps1");
+        if !script.exists() {
+            eprintln!("入れ替えの手順 {} が無い", script.display());
+            return;
+        }
+        let spawned = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script)
+            .arg("-Dir")
+            .arg(dir)
+            .args(["-Image", image, "-Digest", digest, "-WaitPid"])
+            .arg(std::process::id().to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        if let Err(e) = spawned {
+            eprintln!("入れ替えの手順を立てられない：{e}");
+        }
+    }
+
     async fn answer(cluster: &Cluster, names: &Names, a: &Answer) -> Result<(), String> {
         let mut f = cluster.read().await?;
         lease::apply_changes(
@@ -726,6 +761,7 @@ mod checker {
                 let r = parsed.map_err(|e| e.to_string())?;
                 answer(&mine, &names, &Answer::new(&id, Word::Update, &r.digest)).await?;
                 println!("update {}", r.digest);
+                spawn_update(&dir, &cs.image, &r.digest);
                 Ok(3)
             }
             Admit::Run { until } => {

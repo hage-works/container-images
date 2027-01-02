@@ -40,6 +40,8 @@ pub struct Settings {
 pub struct CheckSettings {
     /// 頼みを読み、持ち主を確かめる本物の Lease（読むだけ。鍵はこの Lease の get を持つ）。
     pub real_lease: LeaseRef,
+    /// 実行ファイルを取るイメージ（例 `ghcr.io/<owner>/occupancy-gate`）。頼まれた版と違うとき、入れ替えの手順に渡す。
+    pub image: String,
 }
 
 /// 案内の文。`{class}`・`{purpose}`・`{minutes}`・`{reason}` は、その値に置き換える。

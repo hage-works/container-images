@@ -5,6 +5,7 @@
 //! 画面が要らないもの（時計・プロセス・電源の要求・イベントログ）の単体テストを流す。
 #![allow(unsafe_code)]
 
+pub mod console;
 pub mod display;
 pub mod eventlog;
 pub mod input;
