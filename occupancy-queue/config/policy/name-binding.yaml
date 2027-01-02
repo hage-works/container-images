@@ -1,0 +1,72 @@
+# 名乗りの縛り：Pod に結びついた鍵（ServiceAccount の bound token）で要求を送る・書き換える者は、
+# 占有者（spec.holder.instance.objectRef）に自分の Pod（名前と uid）しか書けない。ほかの Pod の名前で送れず、
+# ほかの占有者の要求を消す・延ばす・取り下げることもできない。Pod を消すと、その鍵は API サーバーが受け付けなくなる
+# （bound token の標準の振る舞い）。
+#
+# - 当てはまるのは、Pod に結びついた鍵（userInfo.extra に authentication.kubernetes.io/pod-uid がある）で、spec を書くときだけ。
+#   順番係がラベルを写す書き込み（spec を変えない）と status のサブリソースは当たらない。
+# - ほかの者の名前で送ることを家が許す ServiceAccount（例：人の名前で送る Slack の bot）は、パラメータの ConfigMap の
+#   exemptServiceAccounts に「名前空間/名前」をカンマで並べる。その ServiceAccount の縛りは、家のポリシーで書く。
+#   ConfigMap が無い・キーが無いときは拒む（縛りを外し忘れるより、送れないほうが気づける）。
+# - API グループは仮の値（src/names.rs と同じ）。名前が決まったら、ここも変える。
+# 参照：https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/
+#       https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#bound-service-account-tokens
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: occupancy-name-binding.occupancy.example.invalid
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [occupancy.example.invalid]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [occupancies]
+  matchConditions:
+    - name: pod-bound-token
+      expression: "'authentication.kubernetes.io/pod-uid' in request.userInfo.extra"
+    - name: spec-written
+      expression: "request.operation == 'CREATE' || oldObject.spec != object.spec"
+  variables:
+    # system:serviceaccount:<名前空間>:<名前>
+    - name: sa
+      expression: "request.userInfo.username.split(':')"
+    - name: exempt
+      expression: >-
+        variables.sa.size() == 4 && variables.sa[0] == 'system' && variables.sa[1] == 'serviceaccount' &&
+        (variables.sa[2] + '/' + variables.sa[3]) in params.data.exemptServiceAccounts.split(',')
+    - name: podName
+      expression: "request.userInfo.extra['authentication.kubernetes.io/pod-name'][0]"
+    - name: podUid
+      expression: "request.userInfo.extra['authentication.kubernetes.io/pod-uid'][0]"
+  validations:
+    - expression: >-
+        variables.exempt || (
+          has(object.spec.holder.instance.objectRef) &&
+          object.spec.holder.instance.objectRef.apiVersion == 'v1' &&
+          object.spec.holder.instance.objectRef.kind == 'Pod' &&
+          has(object.spec.holder.instance.objectRef.namespace) &&
+          object.spec.holder.instance.objectRef.namespace == variables.sa[2] &&
+          object.spec.holder.instance.objectRef.name == variables.podName &&
+          object.spec.holder.instance.objectRef.uid == variables.podUid)
+      messageExpression: >-
+        '占有者（spec.holder.instance.objectRef）は、呼んだ Pod 自身（v1 Pod ' + variables.sa[2] + '/' + variables.podName +
+        '、uid ' + variables.podUid + '）でなければならない'
+      reason: Forbidden
+    - expression: "variables.exempt || request.operation == 'CREATE' || oldObject.spec.holder == object.spec.holder"
+      message: 占有者（spec.holder）は送った後に変えられない
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: occupancy-name-binding.occupancy.example.invalid
+spec:
+  policyName: occupancy-name-binding.occupancy.example.invalid
+  validationActions: [Deny]
+  # 名前空間を書かないので、要求と同じ名前空間の ConfigMap occupancy-name-binding を読む
+  paramRef:
+    name: occupancy-name-binding
+    parameterNotFoundAction: Deny

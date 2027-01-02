@@ -1,0 +1,64 @@
+# キュー。SQS のキューの属性と同じ名前の項目を持つ。
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: occupancyqueues.occupancy.example.invalid
+spec:
+  group: occupancy.example.invalid
+  scope: Namespaced
+  names:
+    kind: OccupancyQueue
+    listKind: OccupancyQueueList
+    plural: occupancyqueues
+    singular: occupancyqueue
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: MESSAGES, type: integer, jsonPath: .status.approximateNumberOfMessages}
+        - {name: NOT_VISIBLE, type: integer, jsonPath: .status.approximateNumberOfMessagesNotVisible}
+        - {name: VISIBILITY, type: integer, jsonPath: .spec.visibilityTimeoutSeconds}
+        - {name: RETENTION, type: integer, jsonPath: .spec.messageRetentionPeriodSeconds}
+        - {name: DEAD_LETTER, type: string, jsonPath: .spec.redrivePolicy.deadLetterTarget}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            status:
+              type: object
+              properties:
+                approximateNumberOfMessages: {type: integer, minimum: 0}
+                approximateNumberOfMessagesNotVisible: {type: integer, minimum: 0}
+            spec:
+              type: object
+              required: [visibilityTimeoutSeconds, messageRetentionPeriodSeconds, priorityGraceSeconds]
+              properties:
+                visibilityTimeoutSeconds: {type: integer, minimum: 0, maximum: 43200}
+                # SQS と同じ範囲（60 秒〜14 日）
+                messageRetentionPeriodSeconds: {type: integer, minimum: 60, maximum: 1209600}
+                priorityGraceSeconds:
+                  type: object
+                  required: ["100", "50"]
+                  properties:
+                    "100": {type: integer, minimum: 0, maximum: 43200}
+                    "50": {type: integer, minimum: 0, maximum: 43200}
+                redrivePolicy:
+                  type: object
+                  required: [deadLetterTarget, maxReceiveCount]
+                  properties:
+                    deadLetterTarget: {type: string, minLength: 1}
+                    maxReceiveCount: {type: integer, minimum: 1, maximum: 1000}
+                # 終わった要求を、終わってから何秒残すか（書かなければ 7 日）
+                endedRetentionSeconds: {type: integer, minimum: 0, maximum: 31536000}
+                purposeDefaults:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    required: [visibilityTimeoutSeconds, maxHoldSeconds]
+                    properties:
+                      visibilityTimeoutSeconds: {type: integer, minimum: 0, maximum: 43200}
+                      maxHoldSeconds: {type: integer, minimum: 0, maximum: 43200}
