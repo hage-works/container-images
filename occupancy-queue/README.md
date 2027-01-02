@@ -29,9 +29,9 @@ Kubernetes の CRD で作る占有のキューの、順番係（`occupancy-queue
 
 | 操作 | 引数 | 結果（標準出力は JSON の 1 行。終了コード） |
 | --- | --- | --- |
-| `send-message` | `--name`・`--message-group-id`・`--priority`（100 か 50）・`--holder`（JSON）・`--purpose-kind`、任意で `--purpose-note`・`--queue`（既定 `default`）・`--visibility-timeout-seconds`・`--max-hold-seconds`・`--batch-id` と `--batch-groups` | 作った要求。同じ名前の要求があれば作らずにそれを返す（`created: false`、0） |
+| `send-message` | `--name`・`--message-group-id`・`--priority`（100 か 50）・`--holder`（JSON）・`--purpose-kind`、任意で `--purpose-note`・`--queue`（既定 `default`）・`--visibility-timeout-seconds`・`--max-hold-seconds`・`--batch-id` と `--batch-groups`、何度でも `--annotation 名前=値`（要求の注記。使う側の言葉で、順番係は読まない。SQS の MessageAttributes にあたる） | 作った要求。同じ名前の要求があれば作らずにそれを返す（`created: false`、0） |
 | `wait` | `--name`・`--timeout`、任意で `--cancel-on-timeout` | 受け取られたら 0。受け取られずに終わったら 3、上限を過ぎたら 4（頼めば取り下げてから）、消えたら 5。同じ占有者が後ろの ID の資源を持ったままの待ちは、上限を 300 秒までにし、必ず取り下げる |
-| `change-message-visibility` | `--name`・`--seconds` | 受け取り中の要求に延長の頼みを書く（0。受け取り中でなければ 1） |
+| `change-message-visibility` | `--name`・`--seconds`、任意で `--repeat-every <秒>` | 受け取り中の要求に延長の頼みを書く（0。受け取り中でなければ 1）。`--repeat-every` を付けると、受け取り中の間その間隔で書き続け、受け取り中でなくなったか要求が無くなったら 0 で終わる（使う側の生存の印。使う側が止まれば、可視性の期限で要求が切れる） |
 | `delete-message` | `--name` | 受け取り中の要求を使い終わる（0。受け取り中でなければ 1） |
 | `cancel-message` | `--name` | 待ちの要求を取り下げる（0。待ちでなければ 1） |
 | `list-messages` | 任意で `--message-group-id`・`--state`・`--output`（`table` か `json`） | 並べる時刻の順の一覧と、グループごとの待ち・受け取り中の数 |
