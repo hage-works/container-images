@@ -116,6 +116,18 @@ put b machine-a Deleted "\"visibleAt\":\"2030-01-01T00:10:00Z\",\"endedAt\":\"$(
 run
 if [ -z "$(ann sleep-request)" ]; then ok "終わっても眠らせない印の要求が最後なら、眠らせる頼みを出さない"; else ng "出した：$(ann sleep-request)"; fi
 
+# 前の占有が終わって頼みを出した後に次の占有が待ちに来たら、頼みを取り下げ、次の占有が終わってから頼み直す
+put e machine-a Deleted "\"visibleAt\":\"2030-01-01T00:10:00Z\",\"endedAt\":\"$(iso '+2 second')\""
+run
+asked="$(ann sleep-request)"
+put f machine-a Queued
+run
+withdrawn="$(ann sleep-request)"
+put f machine-a Deleted "\"visibleAt\":\"2030-01-01T00:10:00Z\",\"endedAt\":\"$(iso '+3 second')\""
+run
+if [ "${asked}" = "$(uid e) normal" ] && [ -z "${withdrawn}" ] && [ "$(ann sleep-request)" = "$(uid f) normal" ]; then ok "次の占有が待っている間は眠らせる頼みを取り下げ、次が終わってから頼み直す"; else ng "頼み：${asked} → ${withdrawn} → $(ann sleep-request)"; fi
+k -n power annotate lease machine-a "${P}sleep-request-" >/dev/null
+
 # 常駐が復旧中の記録を書いたらグループを止め（受け取り中を中断）、消えたら止めを外す
 k -n power annotate lease machine-a --overwrite "${P}recovery=manual" >/dev/null
 run

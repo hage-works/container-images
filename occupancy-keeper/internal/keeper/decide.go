@@ -126,9 +126,13 @@ func Decide(o Observed, n Names) Plan {
 	p := Plan{Annotations: map[string]*string{}}
 
 	var inFlight []Message
+	queued := false
 	for _, m := range o.Messages {
-		if m.State == InFlight {
+		switch m.State {
+		case InFlight:
 			inFlight = append(inFlight, m)
+		case Queued:
+			queued = true
 		}
 	}
 
@@ -164,11 +168,20 @@ func Decide(o Observed, n Names) Plan {
 		p.Wake = true
 	}
 
-	// 受け取り中が無く、起きていて、最後に終わった占有がまだ頼みを出していなければ、眠らせる頼みを出す。
-	if len(inFlight) == 0 && awake && !recovering {
+	// 受け取り中も待ちも無く、起きていて、最後に終わった占有がまだ頼みを出していなければ、眠らせる頼みを出す。
+	// 待ちがあれば出さない：前の占有が終わってから次が受け取られるまでの間に頼むと、常駐が次の占有の前に眠る。
+	if len(inFlight) == 0 && !queued && awake && !recovering {
 		if last, ok := lastEnded(o.Messages); ok && last.OnEnd != StayValue && !answeredOrAsked(o.Lease, n, last.UID) {
 			v := last.UID + " normal"
 			setIfDifferent(&p, o.Lease, n.SleepRequest, &v)
+		}
+	}
+
+	// 受け取り中か待ちがあるのに、この係が出した頼み（ID がグループの要求の uid）に常駐がまだ答えていなければ、取り下げる。
+	// 頼みを出した後に次の占有が来たとき、常駐が次の占有の前で眠らないようにする。ほかの者の頼み（ID が要求の uid でない）は消さない。
+	if len(inFlight) > 0 || queued {
+		if v, ok := o.Lease[n.SleepRequest]; ok && ownRequest(o.Messages, v) {
+			setIfDifferent(&p, o.Lease, n.SleepRequest, nil)
 		}
 	}
 
@@ -246,6 +259,17 @@ func lastEnded(ms []Message) (Message, bool) {
 }
 
 // answeredOrAsked は、この ID の頼みをもう出したか、常駐がもう答えたかを返す。
+// ownRequest は、眠らせる頼みの値（「<ID> normal|force」）の ID が、グループの要求の uid か（この係が出した頼みか）を返す。
+func ownRequest(ms []Message, request string) bool {
+	id, _, _ := strings.Cut(request, " ")
+	for _, m := range ms {
+		if m.UID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func answeredOrAsked(lease map[string]string, n Names, id string) bool {
 	if v, ok := lease[n.SleepRequest]; ok && strings.HasPrefix(v, id+" ") {
 		return true
