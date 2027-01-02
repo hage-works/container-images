@@ -9,6 +9,8 @@
 | `ghcr.io/hage-works/lease-lock` | [lease-lock/](lease-lock/) | Kubernetes の Lease 1 つを持ち主が 1 人だけの権利として取る・手放す・見張る道具と、Wake on LAN のマジックパケットを送る道具 |
 | `ghcr.io/hage-works/occupancy-gate` | [occupancy-gate/](occupancy-gate/) | Windows の機械の上の常駐。占有のキューの受け取り中の占有者を Lease から読み、人が使ってよい占有のときだけ画面の扉を開ける（コンテナイメージではなく、実行ファイル 1 つの OCI の成果物） |
 | `ghcr.io/hage-works/slack-workflow-bot` | [slack-workflow-bot/](slack-workflow-bot/) | Slack の合図を受けて、決めた WorkflowTemplate から Argo Workflows の Workflow を出し、結果を返す bot（Socket Mode） |
+| `ghcr.io/hage-works/workspace-typescript` | [workspace-typescript/](workspace-typescript/) | AI の Bot が TypeScript のリポジトリを直してテストする作業場。Node.js・pnpm・Redis |
+| `ghcr.io/hage-works/workspace-homelab` | [workspace-homelab/](workspace-homelab/) | AI の Bot が Ansible・Go・Kubernetes の定義のリポジトリを直して確かめる作業場。Ansible・ansible-lint・Go・Node.js・kustomize |
 
 ## 決まり
 
@@ -23,6 +25,15 @@
 1. `<イメージ名>/Dockerfile` を作る。
 2. `.github/workflows/cucumber-ansible.yml` を写して、名前と `paths`・`context`・`IMAGE` を変える。
 3. 初めて置かれたら、パッケージの設定で公開にする（下の「初回だけ」）。
+
+## 作業場のイメージ（workspace-*）
+
+[Du et Yourself](https://github.com/hage-works/du-et-yourself) などが、会話ごとに Kubernetes から借りる Pod のイメージ。[MDC](https://github.com/monolithic-dev-container/images) のベースに、SSH の入口（MDC の Feature `sshd`）と、その種類の仕事で使う道具だけを足す。
+
+- **中にないもの**：鍵、リポジトリの中身、個人や組織の設定。鍵は、Pod の Secret から渡す。
+- **Pod に要るもの**：環境変数 `UNAME=mdc`・`GNAME=mdc`・`MDC_REPO_ROOT=workspace`・`MDC_SSHD_PORT`・`PROCESS_COMPOSE_PORT`、ホスト鍵（`/etc/mdc-sshd-host-keys/ssh_host_ed25519_key`）、入ってよい公開鍵（`/etc/mdc-sshd/authorized_keys`）。コンテナは root で始め、利用者 `mdc`（UID 10000）で入る。`allowPrivilegeEscalation: false` で動く。
+- **確かめ方**：`./test-workspace.sh <イメージ> workspace-<種類>/check.sh`。Pod と同じ条件で動かし、SSH で入って、その種類の仕事を 1 つ通す。
+- **種類を足すとき**：`workspace-<種類>/` を写し、`workspaces.yml` の `kind` に足す。
 
 ## 初回だけ：パッケージを公開にする
 

@@ -1,0 +1,9 @@
+{
+  "features": {
+    "ghcr.io/monolithic-dev-container/features/sshd:2": {
+      "version": "2.0.0",
+      "resolved": "ghcr.io/monolithic-dev-container/features/sshd@sha256:05172b3e98d526403bc56afb902a1f2105fb9125e50d5d206b3b08c70b1293c2",
+      "integrity": "sha256:05172b3e98d526403bc56afb902a1f2105fb9125e50d5d206b3b08c70b1293c2"
+    }
+  }
+}

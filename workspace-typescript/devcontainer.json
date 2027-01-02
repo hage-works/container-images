@@ -1,0 +1,12 @@
+{
+  // devcontainer build が読む。Dockerfile でできたイメージに、SSH の入口を足す。
+  // ほかの Feature（code-server、claude-remote-control など）は、鍵か人の入口を増やすので入れない。
+  "build": { "dockerfile": "Dockerfile" },
+  "features": {
+    // 鍵はイメージに入れず、Pod の Secret から渡す。ポートは、Pod の環境変数 MDC_SSHD_PORT
+    "ghcr.io/monolithic-dev-container/features/sshd:2": {
+      "authorizedKeysFile": "/etc/mdc-sshd/authorized_keys",
+      "hostKeySource": "/etc/mdc-sshd-host-keys"
+    }
+  }
+}
