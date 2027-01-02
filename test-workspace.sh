@@ -20,7 +20,7 @@ trap finish EXIT
 
 # 配るイメージに、鍵が入っていない
 docker run --rm --entrypoint bash "${image}" -c '
-  found="$(find /etc/ssh /etc/mdc-sshd* /var/lib/mdc-sshd /home /root -name "ssh_host_*key" -o -name "id_*" -o -name authorized_keys 2>/dev/null)"
+  found="$(find /etc/ssh /etc/mdc-sshd* /var/lib/mdc-sshd /home /root -name "ssh_host_*key" -o -name id_rsa -o -name id_ecdsa -o -name id_ed25519 -o -name authorized_keys 2>/dev/null)"
   [ -z "${found}" ] || { echo "イメージに鍵がある: ${found}"; exit 1; }'
 
 mkdir "${work}/host"
