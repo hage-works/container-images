@@ -11,6 +11,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // 頼みごと（request）と答え（answer）は、注記 2 つでやりとりする。見張られる側（エージェント）が頼みごとを読みに行くので、
@@ -94,13 +95,14 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 		l, err := r.get(ctx)
 		if err != nil {
 			r.Logf("Lease を読めなかった（%v）。次の読みで確かめる", err)
-		} else if out, ok := answerOf(l, ansKey, id); ok {
+		} else if out, ok := r.answerFor(ctx, l, ansKey, id); ok {
 			r.Logf("答え: %s %s", out.Code, out.Detail)
 			if confirm != "" && out.Code == confirm {
 				return r.confirmStopped(ctx, out, l.Annotations[r.Annotations.AgentSeen], interval, confirmFor)
 			}
 			return out, nil
 		} else if l.Annotations[reqKey] != want {
+			// AnswerLease のときは、答える側は頼みごとを消さないので、消えていれば頼む側の誰かが取り消した
 			// エージェントは頼みごとを消すのと答えを書くのを 1 回の書き込みで行うので、答えが無いのに消えていれば、エージェントの仕事ではない
 			r.Logf("頼みごとが、後から来たものに置き換わったか取り消された")
 			return Outcome{Code: OutcomeSuperseded}, nil
@@ -116,12 +118,30 @@ func (r *Runner) Request(ctx context.Context, prefix, name, id, mode, confirm st
 	}
 	// 自分の頼みごとが残っていれば消す。消す直前に答えが書かれていたら、それを返す
 	var late *Outcome
+	if r.AnswerLease != "" {
+		if al, aerr := r.Leases.Get(ctx, r.AnswerLease, metav1.GetOptions{}); aerr == nil {
+			if out, ok := r.finalAnswerOf(al, ansKey, id); ok {
+				late = &out
+			}
+		}
+	}
 	last := ""
 	err = r.update(ctx, func(l *coordinationv1.Lease) *coordinationv1.Lease {
 		last = l.Annotations[r.Annotations.AgentSeen]
-		if out, ok := answerOf(l, ansKey, id); ok {
-			late = &out
-			return nil
+		if late != nil {
+			// 答えは別の Lease にあった。頼みごとは頼む側が消す
+			if l.Annotations[reqKey] != want {
+				return nil
+			}
+			n := l.DeepCopy()
+			delete(n.Annotations, reqKey)
+			return n
+		}
+		if r.AnswerLease == "" {
+			if out, ok := r.finalAnswerOf(l, ansKey, id); ok {
+				late = &out
+				return nil
+			}
 		}
 		if l.Annotations[reqKey] != want {
 			unanswered = OutcomeSuperseded
@@ -164,6 +184,47 @@ func (r *Runner) Cancel(ctx context.Context, prefix, name string) error {
 		delete(n.Annotations, key)
 		return n
 	})
+}
+
+// answerFor は、自分の ID の終わりの答えを読む。AnswerLease があれば、そちらの Lease から読む。
+// AnswerLease のときは、答えを見つけたら、頼みごとを書いた Lease から自分の頼みごとを消す。
+func (r *Runner) answerFor(ctx context.Context, l *coordinationv1.Lease, key, id string) (Outcome, bool) {
+	if r.AnswerLease == "" {
+		return r.finalAnswerOf(l, key, id)
+	}
+	al, err := r.Leases.Get(ctx, r.AnswerLease, metav1.GetOptions{})
+	if err != nil {
+		r.Logf("答えの Lease %s を読めなかった（%v）。次の読みで確かめる", r.AnswerLease, err)
+		return Outcome{}, false
+	}
+	out, ok := r.finalAnswerOf(al, key, id)
+	if !ok {
+		return Outcome{}, false
+	}
+	reqKey := strings.TrimSuffix(key, "-answer") + "-request"
+	want := l.Annotations[reqKey]
+	if strings.HasPrefix(want, id+" ") {
+		if err := r.update(ctx, func(l *coordinationv1.Lease) *coordinationv1.Lease {
+			if l.Annotations[reqKey] != want {
+				return nil
+			}
+			n := l.DeepCopy()
+			delete(n.Annotations, reqKey)
+			return n
+		}); err != nil {
+			r.Logf("答えの後に頼みごとを消せなかった（%v）", err)
+		}
+	}
+	return out, true
+}
+
+// finalAnswerOf は、自分の ID の答えのうち、FinalAnswers に当たるもの（空なら全部）だけを返す。
+func (r *Runner) finalAnswerOf(l *coordinationv1.Lease, key, id string) (Outcome, bool) {
+	out, ok := answerOf(l, key, id)
+	if !ok || (len(r.FinalAnswers) > 0 && !slices.Contains(r.FinalAnswers, out.Code)) {
+		return Outcome{}, false
+	}
+	return out, true
 }
 
 func answerOf(l *coordinationv1.Lease, key, id string) (Outcome, bool) {

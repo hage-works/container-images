@@ -5,7 +5,7 @@
 //	lease-lock watch   --namespace NS --lease NAME --annotation-prefix P --holder H --workflow-namespace WNS --workflow W
 //	lease-lock stay    --namespace NS --lease NAME --annotation-prefix P --holder H
 //	lease-lock ensure  --namespace NS --lease NAME
-//	lease-lock request --namespace NS --lease NAME --annotation-prefix P --name R --id ID --mode M --wait-seconds N
+//	lease-lock request --namespace NS --lease NAME --annotation-prefix P --name R --id ID --mode M --wait-seconds N [--answer-lease A] [--final-answers W,...]
 //	lease-lock await   --namespace NS --lease NAME --annotation-prefix P --wait-seconds N
 //
 // kube-apiserver には Pod の ServiceAccount で接続する（rest.InClusterConfig）。
@@ -61,6 +61,8 @@ func main() {
 	silent := fs.Int("agent-silent-seconds", 0, "acquire・request：待つ間、見張られる側の生存の印がこの秒数変わらなければ、止まっているとみなす。request は agent-silent で終わる（0 なら見ない）")
 	agentHolders := fs.String("agent-holders", "", "acquire・request：見張られる側が動いている間だけ意味のある持ち主（コンマ区切り）。--agent-silent-seconds で止まっているとみなしたら、acquire はその持ち主から取り、request はその持ち主の権利を手放す")
 	cancel := fs.String("cancel-request", "", "acquire：権利を見る前に、残っているこの名前の頼みごとを取り消す（後から来た合図を優先する）")
+	answerLease := fs.String("answer-lease", "", "request：答えを、同じ名前空間のこの Lease から読む（答える側が頼みごとの Lease に書けないとき。答えを読んだら頼む側が頼みごとを消す）")
+	finalAnswers := fs.String("final-answers", "", "request：この言葉（コンマ区切り）の答えだけを終わりとして扱い、ほかの言葉の答えの間は待ち続ける")
 	outFile := fs.String("out", "", "acquire・request・await：結果の文を書くファイル")
 	say := lock.Sayings{}
 	fs.Var(say, "say", "acquire・request・await：結果の言葉と文（言葉=文。{detail} は補足に置き換わる。何度でも書ける）")
@@ -178,6 +180,8 @@ func main() {
 		opt.TakeOver = list(*takeOver)
 		finish(r.AcquireWith(ctx, *holder, sec(*hold), sec(*wait), every(15), sec(*holderStale), opt))
 	case "request":
+		r.AnswerLease = *answerLease
+		r.FinalAnswers = list(*finalAnswers)
 		finish(r.Request(ctx, *prefix, *reqName, *reqID, *reqMode, *confirm, sec(*wait), every(5), sec(*confirmFor), sec(*silent), list(*agentHolders)))
 	case "await":
 		finish(r.Await(ctx, sec(*wait), every(5)))

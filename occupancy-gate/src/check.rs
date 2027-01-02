@@ -1,7 +1,7 @@
 //! 窓・キーボードフック・電源・時計を、本物の機械の上で、頼まれた 1 回だけ、期限つきで確かめるときの判断。
 //!
 //! 流れ（`--check-poll` を 1 分おきに動かすタスクが、1 回ごとに 1 度だけ読む）：
-//! 1. 本物の Lease の注記 `<接頭辞>agent-check` に頼みがあるか読む。無ければ何もせずに終わる（窓もフックも出さない）。
+//! 1. 本物の Lease の注記 `<接頭辞>agent-check-request` に頼みがあるか読む。無ければ何もせずに終わる（窓もフックも出さない）。
 //! 2. 自分の Lease の注記 `<接頭辞>agent-check-answer` に、同じ頼みへの答えがあれば終わる。
 //!    始める前に必ず「started」を書くので、途中で落ちても、同じ頼みで二度と始めない（起動し直さない）。
 //! 3. 始める条件（[`admit`]）を全部満たしたときだけ、窓とフックを出し、電源の要求を持つ。眠らせる処理は呼ばない。
@@ -23,7 +23,8 @@ pub const SHOW_FOR: Millis = Millis::seconds(20);
 /// キーボード・マウスの操作がこの長さ無いときだけ始める（人が画面の前にいない）。
 pub const IDLE_BEFORE_MS: u32 = 600_000;
 
-/// 確かめの頼み（本物の Lease の注記 `agent-check`：「<ID> <本物の Lease の持ち主> <期限の RFC 3339> <版の digest>」）。
+/// 確かめの頼み（本物の Lease の注記 `agent-check-request`：「<ID> <本物の Lease の持ち主>,<期限の RFC 3339>,<版の digest>」）。
+/// 形は lease-lock の request（「<ID> <やり方>」。やり方に空白を含まない）に合わせる。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub id: String,
@@ -43,14 +44,17 @@ fn ascii_word(s: &str, max: usize) -> bool {
 
 /// 頼みを読む。形が違えば理由を返す（頼みとして扱わない）。
 pub fn parse_request(v: &str) -> Result<Request, &'static str> {
-    let parts: Vec<&str> = v.split(' ').collect();
-    let [id, holder, deadline, digest] = parts[..] else {
-        return Err("語の数が 4 でない");
+    let Some((id, mode)) = v.split_once(' ') else {
+        return Err("「<ID> <やり方>」の形でない");
+    };
+    let parts: Vec<&str> = mode.split(',').collect();
+    let [holder, deadline, digest] = parts[..] else {
+        return Err("やり方が「<持ち主>,<期限>,<digest>」の形でない");
     };
     if !ascii_word(id, 63) {
         return Err("ID の形が違う");
     }
-    if !ascii_word(holder, 128) {
+    if !ascii_word(holder, 128) || holder.contains(',') {
         return Err("持ち主の形が違う");
     }
     let deadline = timefmt::parse_rfc3339(deadline).ok_or("期限が RFC 3339 でない")?;
@@ -319,7 +323,7 @@ mod tests {
     }
 
     fn req() -> Request {
-        parse_request(&format!("c1 agent-check/c1 2027-01-02T10:05:00Z {D}")).unwrap()
+        parse_request(&format!("c1 agent-check/c1,2027-01-02T10:05:00Z,{D}")).unwrap()
     }
 
     fn real(holder: &str, renew: &str, secs: i64) -> RealLease {
@@ -348,19 +352,17 @@ mod tests {
         assert_eq!(r.deadline, t("2027-01-02T10:05:00Z"));
         assert_eq!(r.digest, D);
         assert_eq!(
-            parse_request("c1 h 2027-01-02T10:05:00Z"),
-            Err("語の数が 4 でない")
+            parse_request("c1 h,2027-01-02T10:05:00Z"),
+            Err("やり方が「<持ち主>,<期限>,<digest>」の形でない")
         );
-        assert!(parse_request(&format!("c1 h not-a-time {D}")).is_err());
-        assert!(parse_request("c1 h 2027-01-02T10:05:00Z sha256:ABC").is_err());
-        assert!(
-            parse_request(&format!(
-                "c1 h 2027-01-02T10:05:00Z {}",
-                D.to_uppercase().replace("SHA256", "sha256")
-            ))
-            .is_err()
-        );
-        assert!(parse_request(&format!("い h 2027-01-02T10:05:00Z {D}")).is_err());
+        assert_eq!(parse_request("c1"), Err("「<ID> <やり方>」の形でない"));
+        assert!(parse_request(&format!("c1 h,not-a-time,{D}")).is_err());
+        assert!(parse_request("c1 h,2027-01-02T10:05:00Z,sha256:ABC").is_err());
+        let upper = D.to_uppercase().replace("SHA256", "sha256");
+        assert!(parse_request(&format!("c1 h,2027-01-02T10:05:00Z,{upper}")).is_err());
+        assert!(parse_request(&format!("い h,2027-01-02T10:05:00Z,{D}")).is_err());
+        // 空白で区切った古い形は受けない
+        assert!(parse_request(&format!("c1 h 2027-01-02T10:05:00Z {D}")).is_err());
     }
 
     #[test]
@@ -447,17 +449,17 @@ mod tests {
     #[test]
     fn 期限が遠すぎるか近すぎれば始めない() {
         let l = real("agent-check/c1", "2027-01-02T09:59:00Z", 900);
-        let far = parse_request(&format!("c1 agent-check/c1 2027-01-02T10:10:01Z {D}")).unwrap();
+        let far = parse_request(&format!("c1 agent-check/c1,2027-01-02T10:10:01Z,{D}")).unwrap();
         assert_eq!(
             admit(&facts(&far, &l)),
             Admit::Refuse("期限が遠すぎる（10 分まで）")
         );
-        let near = parse_request(&format!("c1 agent-check/c1 2027-01-02T10:00:59Z {D}")).unwrap();
+        let near = parse_request(&format!("c1 agent-check/c1,2027-01-02T10:00:59Z,{D}")).unwrap();
         assert_eq!(
             admit(&facts(&near, &l)),
             Admit::Refuse("期限まで 60 秒より短い")
         );
-        let past = parse_request(&format!("c1 agent-check/c1 2027-01-02T09:00:00Z {D}")).unwrap();
+        let past = parse_request(&format!("c1 agent-check/c1,2027-01-02T09:00:00Z,{D}")).unwrap();
         assert_eq!(
             admit(&facts(&past, &l)),
             Admit::Refuse("期限まで 60 秒より短い")
@@ -469,8 +471,8 @@ mod tests {
         let r = req();
         let l = RealLease::default();
         let mut f = facts(&r, &l);
-        f.request = Some(Err("語の数が 4 でない"));
-        assert_eq!(admit(&f), Admit::Refuse("語の数が 4 でない"));
+        f.request = Some(Err("「<ID> <やり方>」の形でない"));
+        assert_eq!(admit(&f), Admit::Refuse("「<ID> <やり方>」の形でない"));
     }
 
     #[test]

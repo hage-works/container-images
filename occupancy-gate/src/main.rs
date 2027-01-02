@@ -684,7 +684,7 @@ mod checker {
         let names = Names::new(&settings.annotation_prefix);
         let real = Cluster::new(&settings.cluster, cs.real_lease.clone()).await?;
         let rf = real.read().await?;
-        let Some(raw) = rf.annotations.get(&names.agent_check()).cloned() else {
+        let Some(raw) = rf.annotations.get(&names.agent_check_request()).cloned() else {
             return Ok(0);
         };
         let parsed = check::parse_request(&raw);
@@ -744,7 +744,8 @@ mod checker {
                             Ok(f) => match cluster_time(f.date.as_deref()) {
                                 Ok(t) => {
                                     check::real_lease_of(&f.lease).held_by(&r.holder, t)
-                                        && f.annotations.get(&names.agent_check()) == Some(&raw)
+                                        && f.annotations.get(&names.agent_check_request())
+                                            == Some(&raw)
                                 }
                                 Err(_) => false,
                             },
