@@ -14,6 +14,7 @@
 //!
 //! cluster と win のほかは、時刻と記録を引数に取る関数で、OS にもクラスタにも触らない。
 
+pub mod check;
 pub mod clock;
 pub mod cluster;
 pub mod duties;

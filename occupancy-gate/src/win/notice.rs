@@ -59,6 +59,8 @@ pub enum Event {
 /// 扉を閉めているか（フックが読む）。
 static CLOSED: AtomicBool = AtomicBool::new(false);
 static HOOK_INSTALLS: AtomicU32 = AtomicU32::new(0);
+/// フックが見たキーの数（落としたものも数える。確かめの間に人が来たかを見る）。
+static KEYS_SEEN: AtomicU32 = AtomicU32::new(0);
 
 const ID_REASON: usize = 101;
 const ID_ENTER: usize = 102;
@@ -100,6 +102,11 @@ impl Notice {
     pub fn hook_installs() -> u32 {
         HOOK_INSTALLS.load(Ordering::Relaxed)
     }
+
+    /// フックが見たキーの数（落としたキーも数える）。
+    pub fn keys_seen() -> u32 {
+        KEYS_SEEN.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Notice {
@@ -113,6 +120,7 @@ impl Drop for Notice {
 
 unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
+        KEYS_SEEN.fetch_add(1, Ordering::Relaxed);
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let ev = KeyEvent {
             vk: k.vkCode,

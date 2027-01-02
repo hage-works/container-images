@@ -50,7 +50,22 @@ occupancy-gate.exe --dir C:\ProgramData\occupancy-gate
 occupancy-gate.exe --dir C:\ProgramData\occupancy-gate --once
 # 案内の窓とフックだけを、クラスタに触らずに 10 秒確かめる
 occupancy-gate.exe --notice-test 10
+# 頼まれた 1 回だけの確かめを 1 度だけ読む（1 分おきのタスクから。頼みが無ければ何もしない）
+occupancy-gate.exe --dir C:\ProgramData\occupancy-gate --check-poll
+# 確かめの窓・フック・電源・時計の部分だけを、クラスタに触らずに 5 秒流す
+occupancy-gate.exe --check-local 5
 ```
+
+### 頼まれた 1 回だけの確かめ（`--check-poll`）
+
+窓・キーボードフック・電源の要求・時計を、本物の機械の上で確かめる。常駐として動かしっぱなしにはせず、確かめる側が頼んだ 1 回だけ、期限つきで動く。判断は `src/check.rs`（OS に触らない関数）。
+
+- 設定に `"check": {"realLease": {"namespace": "...", "name": "..."}}` を足す。`realLease` は、機械の占有を表す本物の Lease（読むだけ）。
+- 確かめる側は、本物の Lease を自分で持ってから、その注記 `<接頭辞>agent-check` に「`<ID> <本物の Lease の持ち主> <期限の RFC 3339> <版の digest>`」を書く。
+- `--check-poll` は 1 度だけ読み、次を全部満たしたときだけ始める：同じ ID への答えがまだ無い・期限まで 60 秒以上 600 秒以下・本物の Lease を頼みの持ち主が持っている・キーボードとマウスの操作が 10 分無い・コントローラーの入力が無い・動いている版が頼まれた版と同じ（置き場所の `occupancy-gate.digest`）。
+- 始める前に、自分の Lease の注記 `<接頭辞>agent-check-answer` に「`<ID> started`」を書く。書けなければ始めない。途中で落ちても、同じ ID では二度と始めない。
+- 窓とフックを出し、電源の要求を持つのは 20 秒まで（期限が近ければ期限まで）。キーかマウスかコントローラーの操作があった・本物の Lease の持ち主か頼みが変わった・読めなくなった・期限が来た、のどれかで、その場で外す。眠らせる処理は呼ばない。
+- 終わったら「`<ID> passed|failed|stopped stop=... covered=... hook=... removed=... power=... clock=...`」を書く。版が違えば「`<ID> update <digest>`」を書いて終了コード 3 で終わる（入れ替えは、タスクから呼ぶ側がする）。
 
 ## 確かめ方
 

@@ -28,6 +28,18 @@ pub struct Settings {
     /// 案内の窓と画面の隅の文。書かなければ、機械の名前も合図も含まない既定の文。
     #[serde(default)]
     pub texts: Texts,
+    /// 頼まれた 1 回だけ窓・フック・電源・時計を確かめるときの設定（`--check-poll`。src/check.rs）。
+    /// 書かなければ `--check-poll` は何もしない。
+    #[serde(default)]
+    pub check: Option<CheckSettings>,
+}
+
+/// 確かめの設定。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckSettings {
+    /// 頼みを読み、持ち主を確かめる本物の Lease（読むだけ。鍵はこの Lease の get を持つ）。
+    pub real_lease: LeaseRef,
 }
 
 /// 案内の文。`{class}`・`{purpose}`・`{minutes}`・`{reason}` は、その値に置き換える。
