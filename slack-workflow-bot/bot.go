@@ -32,7 +32,7 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 			return
 		}
 	}
-	inv, ok := parse(text)
+	inv, ok := b.Config.parse(text)
 	// bot へのメンションで始まるメッセージは、bot あてと分かっているので、知らない合図にも使い方を返す
 	mentioned := req.Source == SourceMessage && b.Config.prefixIsMention()
 	if !b.Config.Knows(inv.command) && !mentioned {
@@ -58,6 +58,12 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		return
 	}
 	cmd, found := b.Config.find(inv)
+	if ok && !found && inv.value != "" {
+		// 値を取るオプションの組み合わせが表に無い：同じコマンドとオプションで打てる組み合わせだけを返す（何も流さない）
+		b.Log.Warn("表に無い組み合わせを断った", "source", req.Source, "user", req.User, "text", fmt.Sprintf("%+q", req.Text))
+		b.reply(ctx, r, fmt.Sprintf("「%s」という組み合わせはありません。何もしていません。\n%s", strings.Join(strings.Fields(text), " "), b.choices(inv)))
+		return
+	}
 	if !ok || !found {
 		// 受け取ったままの文を残す（見えない文字や空白の違いを、後から確かめられるように）
 		b.Log.Warn("知らない合図を断った", "source", req.Source, "user", req.User, "text", fmt.Sprintf("%+q", req.Text))
@@ -92,6 +98,18 @@ func (b *Bot) Handle(ctx context.Context, req Request, r Replier) {
 		b.reply(ctx, r, fmt.Sprintf("%s：Workflow %s は %s で終わりました。%s", label(cmd), wf, res.Phase, res.Message))
 	}
 	b.Log.Info("Workflow が終わった", "workflow", wf, "phase", res.Phase, "err", err)
+}
+
+// choices は、同じコマンドとオプションで打てる組み合わせの一覧
+func (b *Bot) choices(inv invocation) string {
+	var s strings.Builder
+	s.WriteString("打てる組み合わせ：")
+	for _, cmd := range b.Config.Commands {
+		if strings.EqualFold(cmd.Command, inv.command) && strings.EqualFold(cmd.Option, inv.option) {
+			fmt.Fprintf(&s, "\n• %s：%s", b.Config.typed(cmd), cmd.Description)
+		}
+	}
+	return s.String()
 }
 
 func (b *Bot) help() string {

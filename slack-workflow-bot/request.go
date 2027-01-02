@@ -87,7 +87,7 @@ func (c *Config) typed(cmd Command) string {
 
 // oldStyle は、印のないメッセージが、表の合図とちょうど同じ文かを返す。ふつうの会話には反応しない
 func (c *Config) oldStyle(text string) (Command, bool) {
-	inv, ok := parse(c.withoutTrailer(text))
+	inv, ok := c.parse(c.withoutTrailer(text))
 	if !ok || inv.help {
 		return Command{}, false
 	}
@@ -98,29 +98,65 @@ func (c *Config) oldStyle(text string) (Command, bool) {
 type invocation struct {
 	command string // 先頭の / を含む
 	option  string // -- で始まる。無ければ空
+	value   string // 値を取るオプション（例 --case）の値。無ければ空
 	target  string
 	help    bool
 }
 
 func (i invocation) matches(c Command) bool {
-	return strings.EqualFold(i.command, c.Command) && strings.EqualFold(i.option, c.Option) && strings.EqualFold(i.target, c.Target)
+	return strings.EqualFold(i.command, c.Command) && strings.EqualFold(i.option, c.Option) &&
+		strings.EqualFold(i.value, c.Value) && strings.EqualFold(i.target, c.Target)
 }
 
-// parse は「/コマンド [--オプション] 対象」を読む。オプションは対象の前でも後ろでもよい。
+// valueOptions は、表の中で値を取るオプション（value を書いた合図のオプション）
+func (c *Config) valueOptions() map[string]bool {
+	m := map[string]bool{}
+	for _, cmd := range c.Commands {
+		if cmd.Value != "" {
+			m[strings.ToLower(cmd.Option)] = true
+		}
+	}
+	return m
+}
+
+// parse は、表の中で値を取るオプションを知ったうえで、打たれた文を読む
+func (c *Config) parse(text string) (invocation, bool) {
+	return parseWith(text, c.valueOptions())
+}
+
+// parse は、値を取るオプションの無い表で打たれた文を読む（値を取るオプションがあれば、Config の parse を使う）
+func parse(text string) (invocation, bool) {
+	return parseWith(text, nil)
+}
+
+// parseWith は「/コマンド [--オプション [値]] 対象」を読む。オプションは対象の前でも後ろでもよい。
+// valueOpts に入っているオプションは、すぐ後ろの言葉を値として取る（値が無い・値がオプションの形なら ok が false）。
 // 対象が無いか help なら、使い方を求めているものとして読む。余分な言葉があるとき・オプションが 2 つ以上のときは ok が false
 // （書き間違いを、似た別の合図として動かさない）。
-func parse(text string) (inv invocation, ok bool) {
+func parseWith(text string, valueOpts map[string]bool) (inv invocation, ok bool) {
 	words := strings.Fields(text)
 	if len(words) == 0 {
 		return inv, false
 	}
 	inv.command = "/" + strings.TrimPrefix(words[0], "/")
-	for _, w := range words[1:] {
+	rest := words[1:]
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
 		if opt, isOpt := option(w); isOpt {
 			if inv.option != "" || opt == "--" {
 				return inv, false
 			}
 			inv.option = opt
+			if valueOpts[opt] {
+				if i+1 >= len(rest) {
+					return inv, false
+				}
+				if _, next := option(rest[i+1]); next {
+					return inv, false
+				}
+				i++
+				inv.value = rest[i]
+			}
 			continue
 		}
 		if inv.target != "" {
